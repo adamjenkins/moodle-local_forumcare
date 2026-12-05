@@ -36,6 +36,12 @@ Repeated short replies detection, and grouping in the review queue.
   Short-reply flags are grouped under "Automatic: short replies" and
   AutoReport's reports under "Automatic: AutoReport". Each moderator's last
   choice is remembered.
+- **Remove post.** A new moderator action removes a reported post for
+  good, after confirmation (it also needs `mod/forum:deleteanypost`). A
+  post nobody has replied to is deleted; a post with replies stays in the
+  thread as core forum's "removed" placeholder, with its content,
+  attachments and ratings wiped and no author shown, and no longer counts
+  as the student's post. Every open report on it is closed as "Removed".
 - The report type filter has a new "Repeated short replies only" option;
   "AutoReport only" lists AutoReport's reports only.
 - Privacy: flags are exported to the student they are about and deleted

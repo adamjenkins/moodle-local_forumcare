@@ -38,7 +38,10 @@ class moderate_report extends external_api {
     public static function execute_parameters(): external_function_parameters {
         return new external_function_parameters([
             'reportid' => new external_value(PARAM_INT, 'The report id to action'),
-            'action' => new external_value(PARAM_ALPHANUMEXT, 'One of: ok, suspend_course, suspend_site, frivolous, hide, undo'),
+            'action' => new external_value(
+                PARAM_ALPHANUMEXT,
+                'One of: ok, suspend_course, suspend_site, frivolous, hide, remove, undo'
+            ),
         ]);
     }
 

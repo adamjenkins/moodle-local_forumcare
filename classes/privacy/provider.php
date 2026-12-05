@@ -86,9 +86,8 @@ class provider implements
 
         $sql = "SELECT ctx.id
                   FROM {local_forumcare_report} r
-                  JOIN {forum_posts} p ON p.id = r.postid
-                  JOIN {forum_discussions} d ON d.id = r.discussionid
-                  JOIN {course_modules} cm ON cm.instance = r.forumid AND cm.course = d.course
+             LEFT JOIN {forum_posts} p ON p.id = r.postid
+                  JOIN {course_modules} cm ON cm.instance = r.forumid AND cm.course = r.courseid
                   JOIN {modules} m ON m.id = cm.module AND m.name = 'forum'
                   JOIN {context} ctx ON ctx.instanceid = cm.id AND ctx.contextlevel = :contextlevel
                  WHERE r.reporterid = :userid1 OR p.userid = :userid2 OR r.reviewedby = :userid3";

@@ -35,6 +35,9 @@ class report_table extends \table_sql {
     /** @var bool Whether the current user can suspend a user site-wide. */
     protected $cansuspendsitewide;
 
+    /** @var bool[] Forum id => whether the current user may remove posts there. */
+    protected $canremove = [];
+
     /** @var int How long reviewed reports stay in the default view, in seconds. */
     const RECENT_PERIOD = WEEKSECS;
 
@@ -307,11 +310,11 @@ class report_table extends \table_sql {
                    (SELECT COUNT(*) FROM {local_forumcare_report} r2
                      WHERE r2.postid = r.postid AND r2.status = \'pending\' AND r2.type = \'post\') AS reportcount';
         $from = '{local_forumcare_report} r
-                 JOIN {forum_posts} p ON p.id = r.postid
+            LEFT JOIN {forum_posts} p ON p.id = r.postid
                  JOIN {forum} f ON f.id = r.forumid
             LEFT JOIN {local_forumcare_reason} rs ON rs.id = r.reasonid
             LEFT JOIN {user} reporter ON reporter.id = r.reporterid
-                 JOIN {user} reportee ON reportee.id = p.userid
+            LEFT JOIN {user} reportee ON reportee.id = p.userid
             LEFT JOIN {forum_discussions} d ON d.id = r.discussionid';
 
         // Under separate groups, a moderator without accessallgroups sees only their groups' reports.
@@ -380,6 +383,10 @@ class report_table extends \table_sql {
     public function col_post(\stdClass $row): string {
         if (($row->type ?? '') === \local_forumcare\local\shortreplies::TYPE) {
             return $this->flag_posts_html($row);
+        }
+        if (($row->outcome ?? null) === 'removed' || self::post_is_gone($row)) {
+            // Removed by a moderator, or deleted outright: nothing of it is shown or linked.
+            return \html_writer::span(get_string('postremovedsubject', 'local_forumcare'), 'text-muted');
         }
         if ($row->postdeleted) {
             $text = get_string('outcome:deleted', 'local_forumcare');
@@ -466,6 +473,11 @@ class report_table extends \table_sql {
      * @return string
      */
     public function col_reportee(\stdClass $row): string {
+        global $CFG;
+        if (empty($row->reporteeid) || (int) $row->reporteeid === (int) $CFG->siteguest || $row->reporteefirstname === null) {
+            // The post was removed: it is no longer attributed to anyone.
+            return get_string('removedauthor', 'local_forumcare');
+        }
         $name = fullname(username_load_fields_from_object((object) [], $row, 'reportee'));
         $profileurl = new \moodle_url('/user/profile.php', ['id' => $row->reporteeid, 'course' => $row->courseid]);
         return \html_writer::link($profileurl, $name);
@@ -552,6 +564,7 @@ class report_table extends \table_sql {
         'suspend_site' => 'btn-danger',
         'frivolous' => 'btn-warning',
         'hide' => 'btn-warning',
+        'remove' => 'btn-danger',
         'undo' => 'btn-outline-secondary',
     ];
 
@@ -564,7 +577,8 @@ class report_table extends \table_sql {
      */
     public function col_actions(\stdClass $row): string {
         if ($row->status === 'reviewed') {
-            return $this->action_button($row, 'undo', 'action:undo');
+            // A removed post cannot come back.
+            return ($row->outcome ?? null) === 'removed' ? '' : $this->action_button($row, 'undo', 'action:undo');
         }
 
         if ($row->status !== 'pending') {
@@ -577,8 +591,16 @@ class report_table extends \table_sql {
         }
 
         $actions = ['ok' => 'action:markok'];
+        if (self::post_is_gone($row)) {
+            // The post no longer exists: the report can only be closed.
+            $actions['frivolous'] = 'action:markfrivolous';
+            return implode(' ', array_map(fn($a) => $this->action_button($row, $a, $actions[$a]), array_keys($actions)));
+        }
         if (!$this->is_post_hidden($row->postid)) {
             $actions['hide'] = 'action:hidepost';
+        }
+        if ($this->can_remove_in_forum((int) $row->forumid)) {
+            $actions['remove'] = 'action:removepost';
         }
         // Moderators and site admins cannot be suspended (helper::apply_moderation
         // refuses), so do not offer buttons that can only fail.
@@ -602,7 +624,31 @@ class report_table extends \table_sql {
     }
 
     /**
-     * Build a single colour-coded moderator action button.
+     * Whether a row's post no longer exists (deleted outright, so the post join found nothing).
+     *
+     * @param \stdClass $row
+     * @return bool
+     */
+    protected static function post_is_gone(\stdClass $row): bool {
+        return property_exists($row, 'postdeleted') && $row->postdeleted === null;
+    }
+
+    /**
+     * Whether the current user may remove posts in a forum (cached per forum for the page).
+     *
+     * @param int $forumid
+     * @return bool
+     */
+    protected function can_remove_in_forum(int $forumid): bool {
+        global $USER;
+        if (!array_key_exists($forumid, $this->canremove)) {
+            $this->canremove[$forumid] = \local_forumcare\local\helper::can_remove_post_in_forum($forumid, (int) $USER->id);
+        }
+        return $this->canremove[$forumid];
+    }
+
+    /**
+     * A moderation action as a button-styled link. Removing a post asks for confirmation first.
      *
      * @param \stdClass $row
      * @param string $action
@@ -618,12 +664,22 @@ class report_table extends \table_sql {
             'sesskey' => sesskey(),
         ]);
         $colourclass = self::ACTION_BUTTON_CLASSES[$action] ?? 'btn-outline-secondary';
+        $attributes = ['class' => 'btn btn-sm ' . $colourclass . ' me-1 mb-1'];
 
-        return \html_writer::link(
-            $url,
-            get_string($langkey, 'local_forumcare'),
-            ['class' => 'btn btn-sm ' . $colourclass . ' me-1 mb-1']
-        );
+        if ($action === 'remove') {
+            global $OUTPUT;
+            // The dialogue body is HTML: a lang string only, no user data.
+            $confirm = new \confirm_action(
+                get_string('removepostconfirm', 'local_forumcare'),
+                null,
+                get_string('action:removepost', 'local_forumcare'),
+                null,
+                get_string('removeposttitle', 'local_forumcare'),
+                'delete'
+            );
+            return $OUTPUT->action_link($url, get_string($langkey, 'local_forumcare'), $confirm, $attributes);
+        }
+        return \html_writer::link($url, get_string($langkey, 'local_forumcare'), $attributes);
     }
 
     /**

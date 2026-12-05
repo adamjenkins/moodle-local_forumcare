@@ -89,7 +89,13 @@ if ($moderate !== '' && $reportid) {
             try {
                 helper::apply_moderation($reportid, $moderate, $USER->id);
             } catch (moodle_exception $e) {
-                $shown = ['errorcannotsuspendprivileged', 'errorcannotsuspendsitewideprivileged', 'errorinvalidflagaction'];
+                $shown = [
+                    'errorcannotsuspendprivileged',
+                    'errorcannotsuspendsitewideprivileged',
+                    'errorinvalidflagaction',
+                    'errorcannotremovepost',
+                    'errorpostremoved',
+                ];
                 if (!in_array($e->errorcode, $shown, true)) {
                     throw $e;
                 }
@@ -225,6 +231,10 @@ if ($groupby === report_table::GROUPBY_NONE) {
         } else if ($groupby === report_table::GROUPBY_REPORTER && $key === \local_forumcare\local\shortreplies::GROUP_KEY) {
             $name = get_string('groupshortreplies', 'local_forumcare');
             $slug = 'shortreplies';
+        } else if ($groupby === report_table::GROUPBY_REPORTEE && ($key === 0 || $key === (int) $CFG->siteguest)) {
+            // Removed posts are no longer attributed to anyone.
+            $name = get_string('removedauthor', 'local_forumcare');
+            $slug = 'removed';
         } else if (isset($users[$key])) {
             $name = fullname($users[$key]);
             $slug = (string) $key;

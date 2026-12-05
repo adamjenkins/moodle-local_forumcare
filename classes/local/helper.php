@@ -812,7 +812,7 @@ class helper {
     }
 
     /** @var string[] Valid moderator action values for apply_moderation(). */
-    const VALID_MODERATION_ACTIONS = ['ok', 'suspend_course', 'suspend_site', 'frivolous', 'hide', 'undo'];
+    const VALID_MODERATION_ACTIONS = ['ok', 'suspend_course', 'suspend_site', 'frivolous', 'hide', 'remove', 'undo'];
 
     /**
      * Apply a moderator action to a report and fire the report_actioned event.
@@ -839,8 +839,19 @@ class helper {
             self::apply_flag_moderation($report, $action, $actorid);
             return;
         }
+        // A removed post is gone for good: nothing can be undone or decided again.
+        if ($report->outcome === 'removed') {
+            throw new \moodle_exception('errorpostremoved', 'local_forumcare');
+        }
+        if ($action === 'remove' && !self::can_remove_post_in_forum((int) $report->forumid, $actorid)) {
+            throw new \moodle_exception('errorcannotremovepost', 'local_forumcare');
+        }
 
-        $post = $DB->get_record('forum_posts', ['id' => $report->postid], '*', MUST_EXIST);
+        // Core may have deleted the post since it was reported: only closing the report is left then.
+        $post = $DB->get_record('forum_posts', ['id' => $report->postid], '*', IGNORE_MISSING);
+        if (!$post && !in_array($action, ['ok', 'frivolous', 'undo'], true)) {
+            throw new \moodle_exception('errorpostremoved', 'local_forumcare');
+        }
 
         if (
             ($action === 'suspend_course' || $action === 'suspend_site')
@@ -901,6 +912,11 @@ class helper {
                 self::hide_post($report->postid, $actorid, false);
                 break;
 
+            case 'remove':
+                // The final decision: the post is deleted, or kept as an anonymous placeholder.
+                self::remove_post_permanently($report, $post, $actorid);
+                break;
+
             case 'undo':
                 // Put a reviewed report back into the pending queue. This does not
                 // reverse any side effect already taken (e.g. an enrolment
@@ -920,6 +936,129 @@ class helper {
             'other' => ['reportid' => $report->id, 'action' => $action],
         ]);
         $event->trigger();
+    }
+
+    /**
+     * Whether a user may remove reported posts in a forum for good: they need core's
+     * "delete any post" in the forum as well as the right to review reports.
+     *
+     * @param int $forumid
+     * @param int $userid
+     * @return bool
+     */
+    public static function can_remove_post_in_forum(int $forumid, int $userid): bool {
+        $cm = get_coursemodule_from_instance('forum', $forumid, 0, false, IGNORE_MISSING);
+        if (!$cm) {
+            return false;
+        }
+        return has_capability('mod/forum:deleteanypost', \context_module::instance($cm->id), $userid);
+    }
+
+    /**
+     * Remove a reported post for good, as a moderator's final decision.
+     *
+     * A post nobody has replied to is deleted with core's own forum functions (a first post
+     * takes its discussion with it). A post with replies stays in the thread as core's
+     * "removed" placeholder so the replies keep their place: its subject, text, attachments,
+     * ratings and tags are wiped and it is moved off its author to the guest user, so it can
+     * no longer be attributed to them or count as one of their posts (completion is
+     * recalculated). Either way the hidden original is deleted, every open report on the
+     * post is closed as removed, and the post leaves any pending short-replies flag.
+     *
+     * @param \stdClass $report The report the moderator acted on.
+     * @param \stdClass $post The forum_posts row.
+     * @param int $actorid
+     * @return void
+     */
+    protected static function remove_post_permanently(\stdClass $report, \stdClass $post, int $actorid): void {
+        global $CFG, $DB;
+        require_once($CFG->dirroot . '/mod/forum/lib.php');
+        require_once($CFG->dirroot . '/rating/lib.php');
+        require_once($CFG->libdir . '/completionlib.php');
+
+        $discussion = $DB->get_record('forum_discussions', ['id' => $post->discussion], '*', MUST_EXIST);
+        $forum = $DB->get_record('forum', ['id' => $discussion->forum], '*', MUST_EXIST);
+        $course = get_course($discussion->course);
+        $cm = get_coursemodule_from_instance('forum', $forum->id, $course->id, false, MUST_EXIST);
+        $context = \context_module::instance($cm->id);
+        $authorid = (int) $post->userid;
+
+        // Close every open report on the post, and the one acted on, as removed.
+        $now = time();
+        $reports = $DB->get_records_select(
+            'local_forumcare_report',
+            'postid = :postid AND type = :type AND (status = :pending OR id = :reportid)',
+            ['postid' => $post->id, 'type' => shortreplies::TYPE_POST, 'pending' => 'pending', 'reportid' => $report->id]
+        );
+        foreach ($reports as $row) {
+            $row->status = 'reviewed';
+            $row->outcome = 'removed';
+            $row->reviewedby = $actorid;
+            $row->timereviewed = $now;
+            $DB->update_record('local_forumcare_report', $row);
+        }
+
+        // The original content goes for good, and the post no longer counts towards a flag.
+        $DB->delete_records('local_forumcare_hidden', ['postid' => $post->id]);
+        shortreplies::remove_post((int) $post->id);
+
+        if (!$DB->record_exists('forum_posts', ['parent' => $post->id])) {
+            if (empty($post->parent)) {
+                forum_delete_discussion($discussion, false, $course, $cm, $forum);
+            } else {
+                forum_delete_post($post, false, $course, $cm, $forum);
+            }
+            return;
+        }
+
+        $guestid = (int) $CFG->siteguest;
+        $fs = get_file_storage();
+        $fs->delete_area_files($context->id, 'mod_forum', 'attachment', $post->id);
+        $fs->delete_area_files($context->id, 'mod_forum', 'post', $post->id);
+        $rm = new \rating_manager();
+        $rm->delete_ratings((object) [
+            'contextid' => $context->id,
+            'component' => 'mod_forum',
+            'ratingarea' => 'post',
+            'itemid' => $post->id,
+        ]);
+        \core_tag_tag::remove_all_item_tags('mod_forum', 'forum_posts', $post->id);
+        forum_tp_delete_read_records(-1, $post->id);
+
+        // The modified time is kept: the discussion must not jump to the top of the list.
+        $DB->update_record('forum_posts', (object) [
+            'id' => $post->id,
+            'userid' => $guestid,
+            'subject' => get_string('postremovedsubject', 'local_forumcare'),
+            'message' => self::render_placeholder('postremovedplaceholder'),
+            'messageformat' => FORMAT_HTML,
+            'messagetrust' => 0,
+            'attachment' => '',
+            'deleted' => 1,
+        ]);
+        if (empty($post->parent)) {
+            // The discussion list shows the first post's subject and author.
+            $DB->update_record('forum_discussions', (object) [
+                'id' => $discussion->id,
+                'name' => get_string('postremovedsubject', 'local_forumcare'),
+                'userid' => $guestid,
+            ]);
+        }
+        // The discussion list's "Last post by" follows the last post's author.
+        forum_discussion_update_last_post($discussion->id);
+
+        $completion = new \completion_info($course);
+        if (
+            $completion->is_enabled($cm) == COMPLETION_TRACKING_AUTOMATIC
+                && ($forum->completiondiscussions || $forum->completionreplies || $forum->completionposts)
+        ) {
+            $completion->update_state($cm, COMPLETION_INCOMPLETE, $authorid);
+        }
+
+        // Global search still holds the old text: have the forum indexed again.
+        if (!empty($CFG->enableglobalsearch) && method_exists(\core_search\manager::class, 'request_index_requeue')) {
+            \core_search\manager::request_index_requeue($context);
+        }
     }
 
     /** @var string[] The moderation actions a short-replies flag accepts. */
