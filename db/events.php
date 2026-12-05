@@ -38,7 +38,15 @@ $observers = [
         'callback' => '\local_forumcare\local\observer::course_reset_ended',
     ],
     [
+        'eventname' => '\mod_forum\event\post_created',
+        'callback' => '\local_forumcare\local\observer::post_created',
+    ],
+    [
         'eventname' => '\mod_forum\event\post_updated',
         'callback' => '\local_forumcare\local\observer::post_updated',
+    ],
+    [
+        'eventname' => '\mod_forum\event\post_deleted',
+        'callback' => '\local_forumcare\local\observer::post_deleted',
     ],
 ];

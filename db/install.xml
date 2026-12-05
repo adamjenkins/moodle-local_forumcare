@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" ?>
-<XMLDB PATH="local/forumcare/db" VERSION="20261110" COMMENT="XMLDB file for Moodle local/forumcare"
+<XMLDB PATH="local/forumcare/db" VERSION="20261205" COMMENT="XMLDB file for Moodle local/forumcare"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
     xsi:noNamespaceSchemaLocation="../../../lib/xmldb/xmldb.xsd"
 >
@@ -40,12 +40,17 @@
         <INDEX NAME="courseid" UNIQUE="false" FIELDS="courseid"/>
       </INDEXES>
     </TABLE>
-    <TABLE NAME="local_forumcare_course" COMMENT="Per-course override of the site-wide default report reasons">
+    <TABLE NAME="local_forumcare_course" COMMENT="Per-course overrides: the report reasons and the repeated short replies settings">
       <FIELDS>
         <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
         <FIELD NAME="courseid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
         <FIELD NAME="override_reasons" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
         <FIELD NAME="timemodified" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="shortreply_enabled" TYPE="int" LENGTH="1" NOTNULL="false" SEQUENCE="false" COMMENT="Course override of short-reply detection on/off; NULL means use the site default"/>
+        <FIELD NAME="shortreply_words" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="Course override; NULL means use the site default"/>
+        <FIELD NAME="shortreply_chars" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="Course override; NULL means use the site default"/>
+        <FIELD NAME="shortreply_count" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="Course override; NULL means use the site default"/>
+        <FIELD NAME="shortreply_window" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="Course override in seconds; NULL means use the site default"/>
       </FIELDS>
       <KEYS>
         <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
@@ -62,13 +67,14 @@
         <FIELD NAME="forumid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
         <FIELD NAME="courseid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
         <FIELD NAME="reporterid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
-        <FIELD NAME="reasonid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="reasonid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="0 for a short-replies flag, which has no reason"/>
         <FIELD NAME="comment" TYPE="text" NOTNULL="false" SEQUENCE="false"/>
         <FIELD NAME="status" TYPE="char" LENGTH="20" NOTNULL="true" DEFAULT="pending" SEQUENCE="false"/>
         <FIELD NAME="outcome" TYPE="char" LENGTH="20" NOTNULL="false" SEQUENCE="false"/>
         <FIELD NAME="reviewedby" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false"/>
         <FIELD NAME="timereviewed" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false"/>
         <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="type" TYPE="char" LENGTH="20" NOTNULL="true" DEFAULT="post" SEQUENCE="false" COMMENT="post: a report against postid; shortreplies: a repeated short replies flag on the posts in local_forumcare_flagpost"/>
       </FIELDS>
       <KEYS>
         <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
@@ -80,6 +86,22 @@
         <INDEX NAME="forumid" UNIQUE="false" FIELDS="forumid"/>
         <INDEX NAME="reporterid" UNIQUE="false" FIELDS="reporterid"/>
         <INDEX NAME="status" UNIQUE="false" FIELDS="status"/>
+        <INDEX NAME="type" UNIQUE="false" FIELDS="type"/>
+      </INDEXES>
+    </TABLE>
+    <TABLE NAME="local_forumcare_flagpost" COMMENT="The posts that make up a repeated short replies flag">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="reportid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="The flag (local_forumcare_report of type shortreplies)"/>
+        <FIELD NAME="postid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+        <KEY NAME="reportid" TYPE="foreign" FIELDS="reportid" REFTABLE="local_forumcare_report" REFFIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="postid" UNIQUE="true" FIELDS="postid" COMMENT="A post is in at most one flag"/>
       </INDEXES>
     </TABLE>
     <TABLE NAME="local_forumcare_hidden" COMMENT="Backup of original content and state for posts hidden pending review">

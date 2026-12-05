@@ -6,3 +6,8 @@
     margin: 0;
     color: inherit;
 }
+
+/* Review queue grouped view: the whole summary line opens and closes its section. */
+.local-forumcare-group summary {
+    cursor: pointer;
+}

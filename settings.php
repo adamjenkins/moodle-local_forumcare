@@ -73,6 +73,39 @@ if ($hassiteconfig) {
         PARAM_INT
     ));
 
+    // Repeated short replies. Defaults are shared with the upgrade step and the course settings page.
+    $settings->add(new admin_setting_heading(
+        'local_forumcare/shortrepliesheading',
+        get_string('settings:shortreplies', 'local_forumcare'),
+        get_string('settings:shortreplies_desc', 'local_forumcare')
+    ));
+
+    $shortdefaults = \local_forumcare\local\shortreplies::DEFAULTS;
+    $settings->add(new admin_setting_configcheckbox(
+        'local_forumcare/shortreply_enabled',
+        get_string('settings:shortreplyenabled', 'local_forumcare'),
+        get_string('settings:shortreplyenabled_desc', 'local_forumcare'),
+        $shortdefaults['shortreply_enabled']
+    ));
+
+    foreach (['words', 'chars', 'count'] as $name) {
+        $settings->add(new admin_setting_configtext(
+            'local_forumcare/shortreply_' . $name,
+            get_string('settings:shortreply' . $name, 'local_forumcare'),
+            get_string('settings:shortreply' . $name . '_desc', 'local_forumcare'),
+            $shortdefaults['shortreply_' . $name],
+            PARAM_INT
+        ));
+    }
+
+    $settings->add(new admin_setting_configduration(
+        'local_forumcare/shortreply_window',
+        get_string('settings:shortreplywindow', 'local_forumcare'),
+        get_string('settings:shortreplywindow_desc', 'local_forumcare'),
+        $shortdefaults['shortreply_window'],
+        DAYSECS
+    ));
+
     $reasonsurl = new moodle_url('/local/forumcare/manage_reasons.php');
     $settings->add(new admin_setting_heading(
         'local_forumcare/reasonsheading',

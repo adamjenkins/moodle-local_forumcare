@@ -35,6 +35,11 @@ class helper {
     /** @var string[] Threshold names that can be overridden per-forum. */
     const PER_FORUM_THRESHOLDS = ['threshold_hide', 'threshold_suspend', 'threshold_frivolous'];
 
+    /** @var string[] Short-reply detection settings a course may override (NULL = the site default). */
+    const COURSE_SHORTREPLY = [
+        'shortreply_enabled', 'shortreply_words', 'shortreply_chars', 'shortreply_count', 'shortreply_window',
+    ];
+
     /**
      * Whether forum care is enabled site-wide. This is a master switch:
      * when off, no forum can report regardless of its own opt-in setting.
@@ -185,6 +190,69 @@ class helper {
     }
 
     /**
+     * The effective value of a short-reply setting in a course: the course's
+     * override if it has one, otherwise the site default.
+     *
+     * @param int $courseid
+     * @param string $name One of self::COURSE_SHORTREPLY.
+     * @return int
+     */
+    public static function get_course_shortreply_setting(int $courseid, string $name): int {
+        global $DB;
+
+        if (!in_array($name, self::COURSE_SHORTREPLY, true)) {
+            throw new \coding_exception('Unknown short-reply setting: ' . $name);
+        }
+        $override = $DB->get_field('local_forumcare_course', $name, ['courseid' => $courseid]);
+        if ($override !== false && $override !== null) {
+            return (int) $override;
+        }
+        return (int) get_config('local_forumcare', $name);
+    }
+
+    /**
+     * Set a course's short-reply overrides. A value equal to the site default is
+     * stored as NULL, so the course follows later changes to the default.
+     *
+     * @param int $courseid
+     * @param array $values Map of setting name (self::COURSE_SHORTREPLY) to int|null.
+     * @return void
+     */
+    public static function set_course_shortreply_settings(int $courseid, array $values): void {
+        global $DB;
+
+        $changes = [];
+        foreach (self::COURSE_SHORTREPLY as $name) {
+            if (!array_key_exists($name, $values)) {
+                continue;
+            }
+            $value = $values[$name] === null ? null : max(0, (int) $values[$name]);
+            if ($name === 'shortreply_enabled' && $value !== null) {
+                $value = $value ? 1 : 0;
+            }
+            if ($value !== null && $value === (int) get_config('local_forumcare', $name)) {
+                $value = null;
+            }
+            $changes[$name] = $value;
+        }
+
+        $record = $DB->get_record('local_forumcare_course', ['courseid' => $courseid]);
+        if ($record) {
+            foreach ($changes as $name => $value) {
+                $record->$name = $value;
+            }
+            $record->timemodified = time();
+            $DB->update_record('local_forumcare_course', $record);
+        } else {
+            $DB->insert_record('local_forumcare_course', (object) array_merge(
+                ['courseid' => $courseid, 'override_reasons' => 0, 'timemodified' => time()],
+                array_fill_keys(self::COURSE_SHORTREPLY, null),
+                $changes
+            ));
+        }
+    }
+
+    /**
      * Get the enabled report reasons that should be offered to a reporter in
      * a given course: the course's own reasons if it overrides the site
      * defaults, otherwise the site-wide default reasons.
@@ -229,7 +297,12 @@ class helper {
      */
     public static function count_open_reports_for_post(int $postid): int {
         global $DB;
-        return $DB->count_records('local_forumcare_report', ['postid' => $postid, 'status' => 'pending']);
+        // Short-reply flags are not reports against the post: they never hide it.
+        return $DB->count_records('local_forumcare_report', [
+            'postid' => $postid,
+            'status' => 'pending',
+            'type' => shortreplies::TYPE_POST,
+        ]);
     }
 
     /**
@@ -247,11 +320,12 @@ class helper {
         $sql = "SELECT COUNT(DISTINCT r.reporterid)
                   FROM {local_forumcare_report} r
                   JOIN {forum_posts} p ON p.id = r.postid
-                 WHERE p.userid = :userid AND r.courseid = :courseid AND r.status = :status";
+                 WHERE p.userid = :userid AND r.courseid = :courseid AND r.status = :status AND r.type = :type";
         return (int) $DB->count_records_sql($sql, [
             'userid' => $userid,
             'courseid' => $courseid,
             'status' => 'pending',
+            'type' => shortreplies::TYPE_POST,
         ]);
     }
 
@@ -268,10 +342,11 @@ class helper {
         $sql = "SELECT COUNT(DISTINCT r.reporterid)
                   FROM {local_forumcare_report} r
                   JOIN {forum_posts} p ON p.id = r.postid
-                 WHERE p.userid = :userid AND r.status = :status";
+                 WHERE p.userid = :userid AND r.status = :status AND r.type = :type";
         return (int) $DB->count_records_sql($sql, [
             'userid' => $userid,
             'status' => 'pending',
+            'type' => shortreplies::TYPE_POST,
         ]);
     }
 
@@ -759,6 +834,12 @@ class helper {
         }
 
         $report = $DB->get_record('local_forumcare_report', ['id' => $reportid], '*', MUST_EXIST);
+
+        if ($report->type === shortreplies::TYPE) {
+            self::apply_flag_moderation($report, $action, $actorid);
+            return;
+        }
+
         $post = $DB->get_record('forum_posts', ['id' => $report->postid], '*', MUST_EXIST);
 
         if (
@@ -778,6 +859,7 @@ class helper {
                 $openreports = $DB->get_records('local_forumcare_report', [
                     'postid' => $report->postid,
                     'status' => 'pending',
+                    'type' => shortreplies::TYPE_POST,
                 ]);
                 foreach ($openreports as $openreport) {
                     $openreport->status = 'reviewed';
@@ -838,6 +920,47 @@ class helper {
             'other' => ['reportid' => $report->id, 'action' => $action],
         ]);
         $event->trigger();
+    }
+
+    /** @var string[] The moderation actions a short-replies flag accepts. */
+    const FLAG_MODERATION_ACTIONS = ['ok', 'undo'];
+
+    /**
+     * Moderate a short-replies flag: "Mark as OK" closes it, "Undo review" reopens it.
+     *
+     * A flag is about a pattern, not one post, so it never hides a post, suspends anyone
+     * or touches the other reports against its first post.
+     *
+     * @param \stdClass $report The flag (local_forumcare_report row of type shortreplies::TYPE).
+     * @param string $action
+     * @param int $actorid
+     * @return void
+     */
+    protected static function apply_flag_moderation(\stdClass $report, string $action, int $actorid): void {
+        global $DB;
+
+        if (!in_array($action, self::FLAG_MODERATION_ACTIONS, true)) {
+            throw new \moodle_exception('errorinvalidflagaction', 'local_forumcare');
+        }
+        if ($action === 'ok') {
+            $report->status = 'reviewed';
+            $report->outcome = 'ok';
+            $report->reviewedby = $actorid;
+            $report->timereviewed = time();
+        } else {
+            $report->status = 'pending';
+            $report->outcome = null;
+            $report->reviewedby = null;
+            $report->timereviewed = null;
+        }
+        $DB->update_record('local_forumcare_report', $report);
+
+        \local_forumcare\event\report_actioned::create([
+            'context' => \context_course::instance($report->courseid),
+            'userid' => $actorid,
+            'objectid' => $report->id,
+            'other' => ['reportid' => $report->id, 'action' => $action],
+        ])->trigger();
     }
 
     /**

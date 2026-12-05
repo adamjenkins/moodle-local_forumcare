@@ -46,6 +46,7 @@ class observer {
         $DB->delete_records('local_forumcare_forum', ['forumid' => $forumid]);
         $DB->delete_records('local_forumcare_report', ['forumid' => $forumid]);
         self::sweep_orphaned_hidden();
+        shortreplies::sweep_orphans();
     }
 
     /**
@@ -57,6 +58,28 @@ class observer {
      */
     public static function post_updated(\mod_forum\event\post_updated $event): void {
         helper::rehide_edited_post((int) $event->objectid);
+        // Judge the reply on its edited text: it may join a flag, or leave one.
+        shortreplies::check_post((int) $event->objectid);
+    }
+
+    /**
+     * A forum post was written: check it for repeated short replies.
+     *
+     * @param \mod_forum\event\post_created $event
+     * @return void
+     */
+    public static function post_created(\mod_forum\event\post_created $event): void {
+        shortreplies::check_post((int) $event->objectid);
+    }
+
+    /**
+     * A forum post was deleted: it no longer counts towards a pending short-replies flag.
+     *
+     * @param \mod_forum\event\post_deleted $event
+     * @return void
+     */
+    public static function post_deleted(\mod_forum\event\post_deleted $event): void {
+        shortreplies::remove_post((int) $event->objectid);
     }
 
     /**
@@ -96,6 +119,7 @@ class observer {
         $DB->delete_records('local_forumcare_reason', ['courseid' => $courseid]);
         $DB->delete_records_select('local_forumcare_forum', 'forumid NOT IN (SELECT id FROM {forum})');
         self::sweep_orphaned_hidden();
+        shortreplies::sweep_orphans();
     }
 
     /**
@@ -115,5 +139,7 @@ class observer {
             ['courseid' => (int) $event->courseid]
         );
         self::sweep_orphaned_hidden();
+        // Also drops the deleted posts from flags whose first post survived.
+        shortreplies::sweep_orphans();
     }
 }

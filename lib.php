@@ -177,4 +177,15 @@ function local_forumcare_extend_navigation_course($navigation, $course, $context
             'forumcarereasons'
         );
     }
+
+    if (has_capability('local/forumcare:managecoursesettings', $context)) {
+        $url = new moodle_url('/local/forumcare/course_settings.php', ['courseid' => $course->id]);
+        $navigation->add(
+            get_string('navcoursesettings', 'local_forumcare'),
+            $url,
+            navigation_node::TYPE_SETTING,
+            null,
+            'forumcaresettings'
+        );
+    }
 }

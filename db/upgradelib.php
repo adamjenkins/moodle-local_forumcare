@@ -90,3 +90,27 @@ function local_forumcare_repair_hidden_placeholders(): void {
     }
     $rs->close();
 }
+
+/**
+ * Store the site defaults of the repeated short replies settings that are not set yet.
+ *
+ * Detection is on by default (3 replies of fewer than 3 words, or fewer than 6 Japanese,
+ * Chinese or similar characters, within 1 day), but it only runs in forums where forum
+ * care is enabled. Values an administrator already saved are kept.
+ *
+ * @return void
+ */
+function local_forumcare_apply_shortreply_defaults(): void {
+    $defaults = [
+        'shortreply_enabled' => 1,
+        'shortreply_words' => 3,
+        'shortreply_chars' => 6,
+        'shortreply_count' => 3,
+        'shortreply_window' => DAYSECS,
+    ];
+    foreach ($defaults as $name => $value) {
+        if (get_config('local_forumcare', $name) === false) {
+            set_config($name, $value, 'local_forumcare');
+        }
+    }
+}

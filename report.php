@@ -43,6 +43,13 @@ if ($source !== report_table::SOURCE_ALL) {
     $filterparams['source'] = $source;
 }
 
+// Group by: a value in the URL becomes the moderator's remembered choice; otherwise the last one is used.
+$groupby = optional_param('groupby', '', PARAM_ALPHA);
+$groupspage = optional_param('gpage', 0, PARAM_INT);
+if ($groupspage > 0) {
+    $filterparams['gpage'] = $groupspage;
+}
+
 $moderate = optional_param('moderate', '', PARAM_ALPHANUMEXT);
 $reportid = optional_param('reportid', 0, PARAM_INT);
 
@@ -50,6 +57,15 @@ $course = get_course($courseid);
 require_login($course);
 $context = context_course::instance($courseid);
 require_capability('local/forumcare:reviewreports', $context);
+
+if (in_array($groupby, report_table::GROUPBYS, true)) {
+    set_user_preference(report_table::GROUPBY_PREFERENCE, $groupby);
+} else {
+    $groupby = get_user_preferences(report_table::GROUPBY_PREFERENCE, report_table::GROUPBY_NONE);
+    if (!in_array($groupby, report_table::GROUPBYS, true)) {
+        $groupby = report_table::GROUPBY_NONE;
+    }
+}
 
 $baseurl = new moodle_url('/local/forumcare/report.php', ['courseid' => $courseid]);
 $PAGE->set_url($baseurl);
@@ -73,7 +89,8 @@ if ($moderate !== '' && $reportid) {
             try {
                 helper::apply_moderation($reportid, $moderate, $USER->id);
             } catch (moodle_exception $e) {
-                if (!in_array($e->errorcode, ['errorcannotsuspendprivileged', 'errorcannotsuspendsitewideprivileged'], true)) {
+                $shown = ['errorcannotsuspendprivileged', 'errorcannotsuspendsitewideprivileged', 'errorinvalidflagaction'];
+                if (!in_array($e->errorcode, $shown, true)) {
                     throw $e;
                 }
                 redirect($returnurl, $e->getMessage(), null, \core\output\notification::NOTIFY_ERROR);
@@ -119,7 +136,11 @@ foreach ($relevantusers as $u) {
     $useroptions[$u->id] = fullname($u);
 }
 
-echo html_writer::start_tag('form', ['method' => 'get', 'action' => $baseurl->out(false), 'class' => 'mb-3 d-flex gap-2']);
+echo html_writer::start_tag('form', [
+    'method' => 'get',
+    'action' => $baseurl->out(false),
+    'class' => 'mb-3 d-flex flex-wrap gap-2',
+]);
 echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'courseid', 'value' => $courseid]);
 if ($showall) {
     echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'showall', 'value' => 1]);
@@ -144,10 +165,20 @@ $sourceoptions = [
     report_table::SOURCE_ALL => get_string('filtersource:all', 'local_forumcare'),
     report_table::SOURCE_AUTO => get_string('filtersource:auto', 'local_forumcare'),
     report_table::SOURCE_HUMAN => get_string('filtersource:human', 'local_forumcare'),
+    report_table::SOURCE_SHORTREPLIES => get_string('filtersource:shortreplies', 'local_forumcare'),
 ];
 echo html_writer::start_tag('div');
 echo html_writer::tag('label', get_string('filtersource', 'local_forumcare'), ['class' => 'me-1', 'for' => 'menusource']);
 echo html_writer::select($sourceoptions, 'source', $source, false);
+echo html_writer::end_tag('div');
+
+$groupbyoptions = [];
+foreach (report_table::GROUPBYS as $option) {
+    $groupbyoptions[$option] = get_string('groupby:' . $option, 'local_forumcare');
+}
+echo html_writer::start_tag('div');
+echo html_writer::tag('label', get_string('groupby', 'local_forumcare'), ['class' => 'me-1', 'for' => 'menugroupby']);
+echo html_writer::select($groupbyoptions, 'groupby', $groupby, false);
 echo html_writer::end_tag('div');
 
 echo html_writer::tag('button', get_string('applyfilter', 'local_forumcare'), ['type' => 'submit', 'class' => 'btn btn-secondary']);
@@ -166,9 +197,82 @@ if (!$showall) {
 }
 echo html_writer::end_div();
 
-$table = new report_table('local-forumcare-reports', $courseid, $forumid, $reporterid, $reporteeid, (bool) $showall, $source);
-$table->define_baseurl(new moodle_url($baseurl, $filterparams + ($showall ? ['showall' => 1] : [])));
-$table->set_return_params($filterparams + ($showall ? ['showall' => 1] : []));
-$table->out(25, false);
+$viewparams = $filterparams + ($showall ? ['showall' => 1] : []);
+if ($groupby === report_table::GROUPBY_NONE) {
+    $table = new report_table('local-forumcare-reports', $courseid, $forumid, $reporterid, $reporteeid, (bool) $showall, $source);
+    $table->define_baseurl(new moodle_url($baseurl, $viewparams));
+    $table->set_return_params($viewparams);
+    $table->out(25, false);
+} else {
+    // One collapsible section per reporter or reportee, most reports first, each holding the
+    // same table limited to that person. Reporter names are shown only where the table shows them.
+    $groupsperpage = 20;
+    $lister = new report_table('local-forumcare-groups', $courseid, $forumid, $reporterid, $reporteeid, (bool) $showall, $source);
+    [$groups, $totalgroups] = $lister->get_groups($groupby, $groupspage * $groupsperpage, $groupsperpage);
+
+    $userids = array_filter(array_map(fn($group) => (int) $group->groupkey, $groups), fn($id) => $id > 0);
+    $groupnamefields = \core_user\fields::for_name()->get_sql('', false, '', '', false)->selects;
+    $users = $userids ? $DB->get_records_list('user', 'id', $userids, '', 'id, ' . $groupnamefields) : [];
+
+    if (!$groups) {
+        echo $OUTPUT->notification(get_string('nothingtodisplay'), \core\output\notification::NOTIFY_INFO, false);
+    }
+    foreach ($groups as $group) {
+        $key = (int) $group->groupkey;
+        if ($groupby === report_table::GROUPBY_REPORTER && $key === \local_forumcare\local\autoreport::REPORTER_ID) {
+            $name = get_string('groupautomatic', 'local_forumcare');
+            $slug = 'auto';
+        } else if ($groupby === report_table::GROUPBY_REPORTER && $key === \local_forumcare\local\shortreplies::GROUP_KEY) {
+            $name = get_string('groupshortreplies', 'local_forumcare');
+            $slug = 'shortreplies';
+        } else if (isset($users[$key])) {
+            $name = fullname($users[$key]);
+            $slug = (string) $key;
+        } else {
+            // A reporter anonymised by a privacy request, or an account that no longer exists.
+            $name = get_string('unknownuser');
+            $slug = 'unknown' . ($key < 0 ? 'n' . abs($key) : $key);
+        }
+        $count = (int) $group->reports;
+        $summary = html_writer::span(s($name), 'fw-bold me-2')
+            . html_writer::span(
+                get_string($count === 1 ? 'groupreportcountone' : 'groupreportcount', 'local_forumcare', $count),
+                'badge text-bg-secondary me-2'
+            )
+            . html_writer::span(
+                s(get_string('grouplatest', 'local_forumcare', userdate(
+                    $group->latest,
+                    get_string('strftimedatetimeshort', 'core_langconfig')
+                ))),
+                'text-muted small'
+            );
+
+        echo html_writer::start_tag('details', [
+            'class' => 'local-forumcare-group card mb-2',
+            'data-groupby' => $groupby,
+            'data-groupkey' => $key,
+        ]);
+        echo html_writer::tag('summary', $summary, ['class' => 'card-header']);
+        echo html_writer::start_div('card-body');
+        $table = new report_table(
+            'local-forumcare-reports-' . $groupby . '-' . $slug,
+            $courseid,
+            $forumid,
+            $reporterid,
+            $reporteeid,
+            (bool) $showall,
+            $source
+        );
+        $table->set_group($groupby, $key);
+        $table->define_baseurl(new moodle_url($baseurl, $viewparams));
+        $table->set_return_params($viewparams);
+        $table->out(25, false);
+        echo html_writer::end_div();
+        echo html_writer::end_tag('details');
+    }
+
+    $pagingurl = new moodle_url($baseurl, array_diff_key($viewparams, ['gpage' => 0]));
+    echo $OUTPUT->paging_bar($totalgroups, $groupspage, $groupsperpage, $pagingurl, 'gpage');
+}
 
 echo $OUTPUT->footer();

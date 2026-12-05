@@ -24,7 +24,8 @@
 
 /**
  * Backs up the per-forum forum care settings alongside each forum activity,
- * and, with user data, the original content of the forum's hidden posts.
+ * with user data the original content of the forum's hidden posts, and the
+ * course's repeated short replies settings with the course.
  *
  * Individual reports are deliberately not included in backups: they are
  * moderation data about identifiable users and would leak through course
@@ -35,6 +36,24 @@
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class backup_local_forumcare_plugin extends backup_local_plugin {
+    /**
+     * Attach the course's repeated short replies settings to the course backup.
+     *
+     * @return backup_plugin_element
+     */
+    protected function define_course_plugin_structure() {
+        $plugin = $this->get_plugin_element();
+
+        $pluginwrapper = new backup_nested_element($this->get_recommended_name());
+        $plugin->add_child($pluginwrapper);
+
+        $settings = new backup_nested_element('shortreplies', null, \local_forumcare\local\helper::COURSE_SHORTREPLY);
+        $pluginwrapper->add_child($settings);
+        $settings->set_source_table('local_forumcare_course', ['courseid' => backup::VAR_COURSEID]);
+
+        return $plugin;
+    }
+
     /**
      * Attach the forum care settings of a forum to its activity backup.
      *

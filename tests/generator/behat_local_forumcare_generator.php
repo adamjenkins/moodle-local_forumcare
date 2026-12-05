@@ -41,6 +41,12 @@ class behat_local_forumcare_generator extends behat_generator_base {
                 'required' => ['forum'],
                 'switchids' => ['forum' => 'forumid'],
             ],
+            'reports' => [
+                'singular' => 'report',
+                'datagenerator' => 'report',
+                'required' => ['post', 'reporter', 'reason'],
+                'switchids' => ['post' => 'postid', 'reporter' => 'reporterid', 'reason' => 'reasonid'],
+            ],
         ];
     }
 
@@ -52,5 +58,37 @@ class behat_local_forumcare_generator extends behat_generator_base {
      */
     protected function get_forum_id(string $idnumberorname): int {
         return $this->get_cm_by_activity_name('forum', $idnumberorname)->instance;
+    }
+
+    /**
+     * Get a forum post id from its subject.
+     *
+     * @param string $subject
+     * @return int
+     */
+    protected function get_post_id(string $subject): int {
+        global $DB;
+        return (int) $DB->get_field('forum_posts', 'id', ['subject' => $subject], MUST_EXIST);
+    }
+
+    /**
+     * Get a reporting user's id from their username.
+     *
+     * @param string $username
+     * @return int
+     */
+    protected function get_reporter_id(string $username): int {
+        return (int) $this->get_user_id($username);
+    }
+
+    /**
+     * Get a report reason id from its name.
+     *
+     * @param string $name
+     * @return int
+     */
+    protected function get_reason_id(string $name): int {
+        global $DB;
+        return (int) $DB->get_field('local_forumcare_reason', 'id', ['name' => $name], MUST_EXIST);
     }
 }

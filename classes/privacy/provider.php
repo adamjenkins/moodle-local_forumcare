@@ -38,7 +38,8 @@ use core_privacy\local\request\writer;
 class provider implements
     \core_privacy\local\metadata\provider,
     \core_privacy\local\request\core_userlist_provider,
-    \core_privacy\local\request\plugin\provider {
+    \core_privacy\local\request\plugin\provider,
+    \core_privacy\local\request\user_preference_provider {
     /**
      * Returns meta data about this system.
      *
@@ -52,7 +53,18 @@ class provider implements
             'comment' => 'privacy:metadata:local_forumcare_report:comment',
             'outcome' => 'privacy:metadata:local_forumcare_report:outcome',
             'reviewedby' => 'privacy:metadata:local_forumcare_report:reviewedby',
+            'type' => 'privacy:metadata:local_forumcare_report:type',
         ], 'privacy:metadata:local_forumcare_report');
+
+        $collection->add_database_table('local_forumcare_flagpost', [
+            'reportid' => 'privacy:metadata:local_forumcare_flagpost:reportid',
+            'postid' => 'privacy:metadata:local_forumcare_flagpost:postid',
+        ], 'privacy:metadata:local_forumcare_flagpost');
+
+        $collection->add_user_preference(
+            \local_forumcare\output\report_table::GROUPBY_PREFERENCE,
+            'privacy:metadata:preference:groupby'
+        );
 
         $collection->add_database_table('local_forumcare_hidden', [
             'originalmessage' => 'privacy:metadata:local_forumcare_hidden:originalmessage',
@@ -106,6 +118,17 @@ class provider implements
             'userid2' => $userid,
         ]);
 
+        // Replies listed on a short-replies flag, in the forum each reply was written in.
+        $flagsql = "SELECT ctx.id
+                      FROM {local_forumcare_flagpost} fp
+                      JOIN {forum_posts} p ON p.id = fp.postid
+                      JOIN {forum_discussions} d ON d.id = p.discussion
+                      JOIN {course_modules} cm ON cm.instance = d.forum AND cm.course = d.course
+                      JOIN {modules} m ON m.id = cm.module AND m.name = 'forum'
+                      JOIN {context} ctx ON ctx.instanceid = cm.id AND ctx.contextlevel = :contextlevel
+                     WHERE p.userid = :userid";
+        $contextlist->add_from_sql($flagsql, ['contextlevel' => CONTEXT_MODULE, 'userid' => $userid]);
+
         return $contextlist;
     }
 
@@ -156,7 +179,21 @@ class provider implements
                         'timecreated' => \core_privacy\local\request\transform::datetime($report->timecreated),
                     ];
                 }
-                if ($report->authorid == $userid) {
+                if ($report->authorid == $userid && $report->type === \local_forumcare\local\shortreplies::TYPE) {
+                    // A repeated short replies flag on the user's own replies.
+                    $exportdata[] = [
+                        'postid' => $report->postid,
+                        'role' => 'reportee',
+                        'type' => get_string('flagtype:shortreplies', 'local_forumcare'),
+                        'postids' => array_map(
+                            'intval',
+                            $DB->get_fieldset_select('local_forumcare_flagpost', 'postid', 'reportid = ?', [$report->id])
+                        ),
+                        'status' => $report->status,
+                        'outcome' => $report->outcome,
+                        'timecreated' => \core_privacy\local\request\transform::datetime($report->timecreated),
+                    ];
+                } else if ($report->authorid == $userid) {
                     // A report against the user's own post. Who filed it and their
                     // comment are the reporter's data, so they are left out.
                     $exportdata[] = [
@@ -227,7 +264,22 @@ class provider implements
             return;
         }
 
+        $DB->delete_records_select(
+            'local_forumcare_flagpost',
+            'reportid IN (SELECT id FROM {local_forumcare_report} WHERE forumid = :forumid)',
+            ['forumid' => $cm->instance]
+        );
         $DB->delete_records('local_forumcare_report', ['forumid' => $cm->instance]);
+        // This forum's replies listed on flags that sit in another forum of the course.
+        $DB->delete_records_select(
+            'local_forumcare_flagpost',
+            'postid IN (SELECT p.id
+                          FROM {forum_posts} p
+                          JOIN {forum_discussions} d ON d.id = p.discussion
+                         WHERE d.forum = :forumid)',
+            ['forumid' => $cm->instance]
+        );
+        \local_forumcare\local\shortreplies::sweep_orphans();
 
         // Remove hidden-post backups belonging to this forum's posts.
         $DB->delete_records_select(
@@ -313,6 +365,17 @@ class provider implements
                       WHERE d.forum = :forumid";
         $userlist->add_from_sql('hiddenby', "SELECT h.hiddenby $hiddenfrom AND h.hiddenby > 0", $params);
         $userlist->add_from_sql('userid', "SELECT p.userid $hiddenfrom", $params);
+
+        // Authors of replies in this forum listed on a short-replies flag (the flag may sit in another forum).
+        $userlist->add_from_sql(
+            'userid',
+            "SELECT p.userid
+               FROM {local_forumcare_flagpost} fp
+               JOIN {forum_posts} p ON p.id = fp.postid
+               JOIN {forum_discussions} d ON d.id = p.discussion
+              WHERE d.forum = :forumid",
+            $params
+        );
     }
 
     /**
@@ -356,6 +419,27 @@ class provider implements
         [$insql, $inparams] = $DB->get_in_or_equal($userids, SQL_PARAMS_NAMED);
         $params = $inparams + ['forumid' => $forumid];
 
+        // A short-replies flag is wholly about its author's replies, so it goes with them.
+        [$flagusersql, $flaguserparams] = $DB->get_in_or_equal($userids, SQL_PARAMS_NAMED, 'flaguser');
+        $flagsql = "SELECT r.id
+                      FROM {local_forumcare_report} r
+                      JOIN {forum_posts} p ON p.id = r.postid
+                     WHERE r.forumid = :flagforumid AND r.type = :flagtype AND p.userid $flagusersql";
+        $flagparams = ['flagforumid' => $forumid, 'flagtype' => \local_forumcare\local\shortreplies::TYPE] + $flaguserparams;
+        $DB->delete_records_select('local_forumcare_flagpost', "reportid IN ($flagsql)", $flagparams);
+        $DB->delete_records_select('local_forumcare_report', "id IN (SELECT id FROM ($flagsql) flags)", $flagparams);
+        // Their replies in this forum listed on flags that sit in another forum of the course.
+        [$replyusersql, $replyuserparams] = $DB->get_in_or_equal($userids, SQL_PARAMS_NAMED, 'replyuser');
+        $DB->delete_records_select(
+            'local_forumcare_flagpost',
+            "postid IN (SELECT p.id
+                          FROM {forum_posts} p
+                          JOIN {forum_discussions} d ON d.id = p.discussion
+                         WHERE d.forum = :replyforumid AND p.userid $replyusersql)",
+            ['replyforumid' => $forumid] + $replyuserparams
+        );
+        \local_forumcare\local\shortreplies::sweep_orphans();
+
         // Blank the comment first: the reporterid condition stops matching once it is zeroed.
         $DB->set_field_select(
             'local_forumcare_report',
@@ -398,6 +482,29 @@ class provider implements
             0,
             "hiddenby $insql AND postid IN ($forumposts)",
             $params
+        );
+    }
+
+    /**
+     * Export the user's remembered grouping of the review queue.
+     *
+     * @param int $userid
+     * @return void
+     */
+    public static function export_user_preferences(int $userid): void {
+        $name = \local_forumcare\output\report_table::GROUPBY_PREFERENCE;
+        $value = get_user_preferences($name, null, $userid);
+        if ($value === null) {
+            return;
+        }
+        $label = in_array($value, \local_forumcare\output\report_table::GROUPBYS, true)
+            ? get_string('groupby:' . $value, 'local_forumcare')
+            : $value;
+        writer::export_user_preference(
+            'local_forumcare',
+            $name,
+            $value,
+            get_string('privacy:metadata:preference:groupby', 'local_forumcare') . ' ' . $label
         );
     }
 }

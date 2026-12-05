@@ -51,5 +51,8 @@ function xmldb_local_forumcare_uninstall(): bool {
     }
     $backups->close();
 
+    // Core leaves plugin user preferences behind on uninstall.
+    $DB->delete_records('user_preferences', ['name' => 'local_forumcare_groupby']);
+
     return true;
 }

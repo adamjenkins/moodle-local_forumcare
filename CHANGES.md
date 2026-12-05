@@ -1,5 +1,47 @@
 # Changes
 
+## Unreleased
+
+Repeated short replies detection, and grouping in the review queue.
+
+- **Repeated short replies.** Forum care now flags a student who keeps
+  replying with only a word or two. By default, 3 replies of fewer than
+  3 words within 1 day raise a "Repeated short replies" flag in the review
+  queue, showing the student, how many short replies there were, the period
+  they span, and a link to each one. Short replies are counted across all the
+  forums of the course that have forum care enabled, so spreading them over
+  several forums does not avoid a flag. Quoted text and attachments are not
+  counted, and replies of only emoji or punctuation are short. Japanese,
+  Chinese, Thai and other languages written without spaces are measured in
+  characters instead (fewer than 6 by default). Further short replies within
+  the window are added to the same flag while it is pending, so a student is
+  not flagged twice for the same period, and a single short reply never
+  raises a flag. A reply is judged on its current text: edited into a longer
+  answer, or deleted, it leaves a pending flag (which goes if too few replies
+  remain). Only replies count (not a discussion's first post), and teachers
+  and others who review reports are never flagged. Flags appear in the review
+  queue only: nobody is notified and students never see them. A flag can be
+  marked OK or reopened; it never hides a post, suspends anyone or counts
+  towards those thresholds.
+- **Settings.** The five settings (on/off, word limit, character limit,
+  number of replies, time window) are site-wide defaults in Site
+  administration. Teachers can override them for their course on the new
+  "Forum care settings" page in the course's navigation (new capability
+  `local/forumcare:managecoursesettings`, given to editing teachers and
+  managers). Course backups carry the course's values.
+- **Group the review queue.** A new "Group by" control shows the reports
+  grouped by reporter or by reportee: one collapsible section per person
+  with their report count and most recent report, most reports first. The
+  forum, reporter, reportee, report type and "Show all" filters still apply.
+  Short-reply flags are grouped under "Automatic: short replies" and
+  AutoReport's reports under "Automatic: AutoReport". Each moderator's last
+  choice is remembered.
+- The report type filter has a new "Repeated short replies only" option;
+  "AutoReport only" lists AutoReport's reports only.
+- Privacy: flags are exported to the student they are about and deleted
+  with that student's data; the remembered grouping is exported as a user
+  preference.
+
 ## v1.2.2
 
 Fixes to site-wide suspension, privacy requests, backup and restore, and

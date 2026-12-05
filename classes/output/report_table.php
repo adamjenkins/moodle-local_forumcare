@@ -47,8 +47,35 @@ class report_table extends \table_sql {
     /** @var string Report type filter: reports filed by people only. */
     const SOURCE_HUMAN = 'human';
 
+    /** @var string Report type filter: repeated short replies flags only. */
+    const SOURCE_SHORTREPLIES = 'shortreplies';
+
     /** @var string[] The valid report type filters. */
-    const SOURCES = [self::SOURCE_ALL, self::SOURCE_AUTO, self::SOURCE_HUMAN];
+    const SOURCES = [self::SOURCE_ALL, self::SOURCE_AUTO, self::SOURCE_HUMAN, self::SOURCE_SHORTREPLIES];
+
+    /** @var string Group by: no grouping, one table. */
+    const GROUPBY_NONE = 'none';
+
+    /** @var string Group by: the person (or AutoReport) who filed the report. */
+    const GROUPBY_REPORTER = 'reporter';
+
+    /** @var string Group by: the author of the reported post. */
+    const GROUPBY_REPORTEE = 'reportee';
+
+    /** @var string[] The valid groupings. */
+    const GROUPBYS = [self::GROUPBY_NONE, self::GROUPBY_REPORTER, self::GROUPBY_REPORTEE];
+
+    /** @var string The user preference holding each moderator's last grouping. */
+    const GROUPBY_PREFERENCE = 'local_forumcare_groupby';
+
+    /** @var array The query filters given to the constructor, for rebuilding the SQL. */
+    protected $filters = [];
+
+    /** @var array|null [groupby, key] when the table lists one group of the grouped view. */
+    protected $group = null;
+
+    /** @var array Flag id => the posts listed on that flag, loaded with each page. */
+    protected $flagposts = [];
 
     /** @var array Queue filters added to the moderation action links, so the teacher comes back to the same view. */
     protected $returnparams = [];
@@ -104,8 +131,92 @@ class report_table extends \table_sql {
         // Actions is the one column with no sensible sort order at all.
         $this->no_sorting('actions');
 
-        [$fields, $from, $where, $params] = $this->build_query($courseid, $forumid, $reporterid, $reporteeid, $showall, $source);
+        $this->filters = [$courseid, $forumid, $reporterid, $reporteeid, $showall, $source];
+        [$fields, $from, $where, $params] = $this->build_query(...$this->filters);
         $this->set_sql($fields, $from, $where, $params);
+    }
+
+    /**
+     * Limit the table to one group of the grouped view.
+     *
+     * @param string $groupby self::GROUPBY_REPORTER or self::GROUPBY_REPORTEE.
+     * @param int $key The group's key from get_groups(): a user id, an automatic reporter's key, or 0.
+     * @return void
+     */
+    public function set_group(string $groupby, int $key): void {
+        if (!in_array($groupby, [self::GROUPBY_REPORTER, self::GROUPBY_REPORTEE], true)) {
+            throw new \coding_exception('Invalid forumcare grouping: ' . $groupby);
+        }
+        $this->group = [$groupby, $key];
+        [$fields, $from, $where, $params] = $this->build_query(...$this->filters);
+        $this->set_sql($fields, $from, $where, $params);
+    }
+
+    /**
+     * The SQL expression a grouping groups by.
+     *
+     * @param string $groupby
+     * @return string
+     */
+    protected static function group_expression(string $groupby): string {
+        if ($groupby === self::GROUPBY_REPORTEE) {
+            return 'p.userid';
+        }
+        // Short-reply flags have no human reporter: they form their own group, apart from AutoReport.
+        return "CASE WHEN r.type = '" . \local_forumcare\local\shortreplies::TYPE . "' THEN "
+            . \local_forumcare\local\shortreplies::GROUP_KEY . ' ELSE r.reporterid END';
+    }
+
+    /**
+     * The groups of the grouped view under the current filters, most reports first.
+     *
+     * Ties go to the group with the most recent report. The key is a user id; in the
+     * reporter grouping, AutoReport has autoreport::REPORTER_ID, short-reply flags have
+     * shortreplies::GROUP_KEY and reports whose reporter was erased by a privacy request have 0.
+     *
+     * @param string $groupby self::GROUPBY_REPORTER or self::GROUPBY_REPORTEE.
+     * @param int $limitfrom
+     * @param int $limitnum
+     * @return array [list of objects (groupkey, reports, latest), total number of groups]
+     */
+    public function get_groups(string $groupby, int $limitfrom = 0, int $limitnum = 0): array {
+        global $DB;
+
+        if (!in_array($groupby, [self::GROUPBY_REPORTER, self::GROUPBY_REPORTEE], true)) {
+            throw new \coding_exception('Invalid forumcare grouping: ' . $groupby);
+        }
+        [, $from, $where, $params] = $this->build_query(...$this->filters);
+        $key = self::group_expression($groupby);
+        $groups = $DB->get_records_sql(
+            "SELECT $key AS groupkey, COUNT(r.id) AS reports, MAX(r.timecreated) AS latest
+               FROM $from
+              WHERE $where
+           GROUP BY $key
+           ORDER BY COUNT(r.id) DESC, MAX(r.timecreated) DESC, $key",
+            $params,
+            $limitfrom,
+            $limitnum
+        );
+        $total = (int) $DB->count_records_sql("SELECT COUNT(DISTINCT $key) FROM $from WHERE $where", $params);
+        return [array_values($groups), $total];
+    }
+
+    /**
+     * Run the query, then load the posts of the flags on this page in one go.
+     *
+     * @param int $pagesize
+     * @param bool $useinitialsbar
+     * @return void
+     */
+    public function query_db($pagesize, $useinitialsbar = true) {
+        parent::query_db($pagesize, $useinitialsbar);
+        $flagids = [];
+        foreach ($this->rawdata as $row) {
+            if (($row->type ?? '') === \local_forumcare\local\shortreplies::TYPE) {
+                $flagids[] = (int) $row->id;
+            }
+        }
+        $this->flagposts = \local_forumcare\local\shortreplies::get_flag_posts($flagids);
     }
 
     /**
@@ -190,15 +301,15 @@ class report_table extends \table_sql {
         $reporterfields = \core_user\fields::for_name()->get_sql('reporter', false, 'reporter', '', false)->selects;
         $reporteefields = \core_user\fields::for_name()->get_sql('reportee', false, 'reportee', '', false)->selects;
         $fields = 'r.id, r.postid, r.discussionid, r.forumid, r.courseid, r.reporterid, r.reasonid, r.comment,
-                   r.status, r.outcome, r.timecreated, p.userid AS reporteeid, p.subject, p.message,
+                   r.status, r.outcome, r.timecreated, r.type, p.userid AS reporteeid, p.subject, p.message,
                    p.deleted AS postdeleted, f.name AS forumname, rs.name AS reasonname,
                    ' . $reporterfields . ', ' . $reporteefields . ',
                    (SELECT COUNT(*) FROM {local_forumcare_report} r2
-                     WHERE r2.postid = r.postid AND r2.status = \'pending\') AS reportcount';
+                     WHERE r2.postid = r.postid AND r2.status = \'pending\' AND r2.type = \'post\') AS reportcount';
         $from = '{local_forumcare_report} r
                  JOIN {forum_posts} p ON p.id = r.postid
                  JOIN {forum} f ON f.id = r.forumid
-                 JOIN {local_forumcare_reason} rs ON rs.id = r.reasonid
+            LEFT JOIN {local_forumcare_reason} rs ON rs.id = r.reasonid
             LEFT JOIN {user} reporter ON reporter.id = r.reporterid
                  JOIN {user} reportee ON reportee.id = p.userid
             LEFT JOIN {forum_discussions} d ON d.id = r.discussionid';
@@ -226,11 +337,19 @@ class report_table extends \table_sql {
             $params['reporteeid'] = $reporteeid;
         }
         if ($source === self::SOURCE_AUTO) {
-            $where[] = 'r.reporterid = :autoreporter';
+            $where[] = 'r.reporterid = :autoreporter AND r.type = :posttype';
             $params['autoreporter'] = \local_forumcare\local\autoreport::REPORTER_ID;
+            $params['posttype'] = \local_forumcare\local\shortreplies::TYPE_POST;
         } else if ($source === self::SOURCE_HUMAN) {
             $where[] = 'r.reporterid <> :autoreporter';
             $params['autoreporter'] = \local_forumcare\local\autoreport::REPORTER_ID;
+        } else if ($source === self::SOURCE_SHORTREPLIES) {
+            $where[] = 'r.type = :flagtype';
+            $params['flagtype'] = \local_forumcare\local\shortreplies::TYPE;
+        }
+        if ($this->group !== null) {
+            $where[] = self::group_expression($this->group[0]) . ' = :groupkey';
+            $params['groupkey'] = $this->group[1];
         }
         if (!$showall) {
             // Pending reports always show; closed ones only while recently reviewed.
@@ -259,6 +378,9 @@ class report_table extends \table_sql {
      * @return string
      */
     public function col_post(\stdClass $row): string {
+        if (($row->type ?? '') === \local_forumcare\local\shortreplies::TYPE) {
+            return $this->flag_posts_html($row);
+        }
         if ($row->postdeleted) {
             $text = get_string('outcome:deleted', 'local_forumcare');
         } else {
@@ -270,6 +392,33 @@ class report_table extends \table_sql {
         $subject = \html_writer::link($posturl, format_string($row->subject));
 
         return $subject . '<br><small class="text-muted">' . s($text) . '</small>';
+    }
+
+    /**
+     * The posts of a short-replies flag, each linked, with its text and time.
+     *
+     * @param \stdClass $row
+     * @return string
+     */
+    protected function flag_posts_html(\stdClass $row): string {
+        $flagid = (int) $row->id;
+        $posts = $this->flagposts[$flagid] ?? \local_forumcare\local\shortreplies::get_flag_posts([$flagid])[$flagid];
+        $items = [];
+        foreach ($posts as $post) {
+            $url = new \moodle_url('/mod/forum/discuss.php', ['d' => $post->discussion], 'p' . $post->id);
+            if ($post->deleted) {
+                $text = get_string('outcome:deleted', 'local_forumcare');
+            } else {
+                $text = \local_forumcare\local\shortreplies::plain_text((string) $post->message);
+                $text = $text === '' ? get_string('flagpostempty', 'local_forumcare') : shorten_text($text, 60);
+            }
+            $time = userdate($post->created, get_string('strftimedatetimeshort', 'core_langconfig'));
+            $items[] = \html_writer::tag(
+                'li',
+                \html_writer::link($url, s($text)) . ' <small class="text-muted">' . s($time) . '</small>'
+            );
+        }
+        return \html_writer::tag('ul', implode('', $items), ['class' => 'list-unstyled mb-0 local-forumcare-flagposts']);
     }
 
     /**
@@ -295,6 +444,9 @@ class report_table extends \table_sql {
      * @return string
      */
     public function col_reporter(\stdClass $row): string {
+        if (($row->type ?? '') === \local_forumcare\local\shortreplies::TYPE) {
+            return \html_writer::span(get_string('groupshortreplies', 'local_forumcare'), 'badge bg-info');
+        }
         if ((int) $row->reporterid === \local_forumcare\local\autoreport::REPORTER_ID) {
             return \html_writer::span(get_string('autoreportreporter', 'local_forumcare'), 'badge bg-info');
         }
@@ -341,7 +493,21 @@ class report_table extends \table_sql {
      * @return string
      */
     public function col_reason(\stdClass $row): string {
-        $text = format_string($row->reasonname);
+        if (($row->type ?? '') === \local_forumcare\local\shortreplies::TYPE) {
+            $flagid = (int) $row->id;
+            $posts = $this->flagposts[$flagid] ?? \local_forumcare\local\shortreplies::get_flag_posts([$flagid])[$flagid];
+            $format = get_string('strftimedatetimeshort', 'core_langconfig');
+            $first = reset($posts);
+            $last = end($posts);
+            $detail = s(get_string('flagshortrepliesdetail', 'local_forumcare', (object) [
+                'count' => count($posts),
+                'from' => $first ? userdate($first->created, $format) : '',
+                'to' => $last ? userdate($last->created, $format) : '',
+            ]));
+            return \html_writer::span(get_string('flagtype:shortreplies', 'local_forumcare'), 'badge bg-warning text-dark')
+                . '<br><small class="text-muted">' . $detail . '</small>';
+        }
+        $text = format_string((string) $row->reasonname);
         if (!empty($row->comment)) {
             $text .= '<br><small class="text-muted">' . s($row->comment) . '</small>';
         }
@@ -355,6 +521,10 @@ class report_table extends \table_sql {
      * @return string
      */
     public function col_reportcount(\stdClass $row): string {
+        if (($row->type ?? '') === \local_forumcare\local\shortreplies::TYPE) {
+            // A flag is not a report against its first post.
+            return '';
+        }
         return (string) $row->reportcount;
     }
 
@@ -399,6 +569,11 @@ class report_table extends \table_sql {
 
         if ($row->status !== 'pending') {
             return '';
+        }
+
+        if (($row->type ?? '') === \local_forumcare\local\shortreplies::TYPE) {
+            // A flag is about a habit, not one post: it is only closed or reopened.
+            return $this->action_button($row, 'ok', 'action:markok');
         }
 
         $actions = ['ok' => 'action:markok'];

@@ -24,7 +24,8 @@
 
 /**
  * Restores the per-forum forum care settings backed up with each forum activity,
- * and the original content of its hidden posts when user data was restored.
+ * the original content of its hidden posts when user data was restored, and the
+ * course's repeated short replies settings.
  *
  * Both elements are read while the module information is restored, before the
  * forum instance and its posts exist, so they are stashed and only written in
@@ -51,6 +52,36 @@ class restore_local_forumcare_plugin extends restore_local_plugin {
             new restore_path_element('forumcare', $this->get_pathfor('/forumcare')),
             new restore_path_element('forumcare_hiddenpost', $this->get_pathfor('/hiddenposts/hiddenpost')),
         ];
+    }
+
+    /**
+     * Declare the paths handled at course level.
+     *
+     * @return restore_path_element[]
+     */
+    protected function define_course_plugin_structure() {
+        return [
+            new restore_path_element('forumcare_shortreplies', $this->get_pathfor('/shortreplies')),
+        ];
+    }
+
+    /**
+     * Write the course's repeated short replies settings into the target course.
+     *
+     * The .mbz is untrusted input: only the known settings are read, as whole numbers.
+     * A missing or empty value means the site default.
+     *
+     * @param array|\stdClass $data
+     * @return void
+     */
+    public function process_forumcare_shortreplies($data) {
+        $data = (object) $data;
+        $values = [];
+        foreach (\local_forumcare\local\helper::COURSE_SHORTREPLY as $name) {
+            $value = $data->$name ?? null;
+            $values[$name] = ($value === null || $value === '') ? null : max(0, clean_param($value, PARAM_INT));
+        }
+        \local_forumcare\local\helper::set_course_shortreply_settings((int) $this->task->get_courseid(), $values);
     }
 
     /**

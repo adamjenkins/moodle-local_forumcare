@@ -518,6 +518,82 @@ final class provider_test extends \core_privacy\tests\provider_testcase {
     }
 
     /**
+     * Raise a short-replies flag on a student's three replies.
+     *
+     * @param \stdClass $student
+     * @return int The flag id.
+     */
+    private function flag_short_replies(\stdClass $student): int {
+        $forumgenerator = $this->getDataGenerator()->get_plugin_generator('mod_forum');
+        $discussion = $forumgenerator->create_discussion([
+            'course' => $this->course->id,
+            'forum' => $this->forum->id,
+            'userid' => get_admin()->id,
+        ]);
+        $flagid = null;
+        foreach (['Yes', 'OK', 'Sure'] as $i => $text) {
+            $post = $forumgenerator->create_post([
+                'discussion' => $discussion->id,
+                'parent' => $discussion->firstpost,
+                'userid' => $student->id,
+                'message' => $text,
+                'created' => time() - 10 + $i,
+            ]);
+            $flagid = \local_forumcare\local\shortreplies::check_post((int) $post->id);
+        }
+        $this->assertNotNull($flagid);
+        return $flagid;
+    }
+
+    /**
+     * A short-replies flag is exported to its student with its posts, and erased with them.
+     */
+    public function test_short_replies_flag_export_and_delete(): void {
+        global $DB;
+        $student = $this->getDataGenerator()->create_and_enrol($this->course, 'student');
+        $other = $this->getDataGenerator()->create_and_enrol($this->course, 'student');
+        $flagid = $this->flag_short_replies($student);
+        $otherflagid = $this->flag_short_replies($other);
+        $context = $this->forum_context();
+
+        $contextids = array_map('intval', provider::get_contexts_for_userid($student->id)->get_contextids());
+        $this->assertContains((int) $context->id, $contextids);
+        provider::export_user_data(new approved_contextlist($student, 'local_forumcare', [$context->id]));
+        $exportdata = writer::with_context($context)->get_data([get_string('pluginname', 'local_forumcare')]);
+        $this->assertCount(1, $exportdata->reports);
+        $entry = $exportdata->reports[0];
+        $this->assertSame('reportee', $entry['role']);
+        $this->assertSame(get_string('flagtype:shortreplies', 'local_forumcare'), $entry['type']);
+        $this->assertCount(3, $entry['postids']);
+        $this->assertSame('pending', $entry['status']);
+
+        provider::delete_data_for_user(new approved_contextlist($student, 'local_forumcare', [$context->id]));
+        $this->assertFalse($DB->record_exists('local_forumcare_report', ['id' => $flagid]));
+        $this->assertSame(0, $DB->count_records('local_forumcare_flagpost', ['reportid' => $flagid]));
+        // The other student's flag is untouched.
+        $this->assertTrue($DB->record_exists('local_forumcare_report', ['id' => $otherflagid]));
+        $this->assertSame(3, $DB->count_records('local_forumcare_flagpost', ['reportid' => $otherflagid]));
+
+        provider::delete_data_for_all_users_in_context($context);
+        $this->assertSame(0, $DB->count_records('local_forumcare_flagpost'));
+    }
+
+    /**
+     * The remembered grouping of the review queue is exported as a user preference.
+     */
+    public function test_export_groupby_preference(): void {
+        $user = $this->getDataGenerator()->create_user();
+        set_user_preference('local_forumcare_groupby', 'reportee', $user);
+        provider::export_user_preferences((int) $user->id);
+        $prefs = writer::with_context(\context_system::instance())->get_user_preferences('local_forumcare');
+        $this->assertSame('reportee', $prefs->local_forumcare_groupby->value);
+        $this->assertStringContainsString(
+            get_string('groupby:reportee', 'local_forumcare'),
+            $prefs->local_forumcare_groupby->description
+        );
+    }
+
+    /**
      * The provider declares the userlist interface so core routes per-user
      * deletions within a context to it.
      */

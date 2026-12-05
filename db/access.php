@@ -60,6 +60,14 @@ $capabilities = [
             'manager' => CAP_ALLOW,
         ],
     ],
+    'local/forumcare:managecoursesettings' => [
+        'captype' => 'write',
+        'contextlevel' => CONTEXT_COURSE,
+        'archetypes' => [
+            'editingteacher' => CAP_ALLOW,
+            'manager' => CAP_ALLOW,
+        ],
+    ],
     'local/forumcare:suspendsitewide' => [
         'captype' => 'write',
         'contextlevel' => CONTEXT_SYSTEM,

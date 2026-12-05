@@ -152,5 +152,61 @@ function xmldb_local_forumcare_upgrade($oldversion) {
         upgrade_plugin_savepoint(true, 2026111000, 'local', 'forumcare');
     }
 
+    if ($oldversion < 2026120500) {
+        // Repeated short replies: a report type (existing rows are reports against a post),
+        // the flag's posts, per-course overrides and the site defaults.
+        // Each change checks first, so the step can be re-run after a part-way failure.
+        $table = new xmldb_table('local_forumcare_report');
+        $field = new xmldb_field('type', XMLDB_TYPE_CHAR, '20', null, XMLDB_NOTNULL, null, 'post', 'timecreated');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+        $index = new xmldb_index('type', XMLDB_INDEX_NOTUNIQUE, ['type']);
+        if (!$dbman->index_exists($table, $index)) {
+            $dbman->add_index($table, $index);
+        }
+
+        $table = new xmldb_table('local_forumcare_flagpost');
+        $table->add_field('id', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, XMLDB_SEQUENCE, null);
+        $table->add_field('reportid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('postid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('timecreated', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
+        $table->add_key('reportid', XMLDB_KEY_FOREIGN, ['reportid'], 'local_forumcare_report', ['id']);
+        $table->add_index('postid', XMLDB_INDEX_UNIQUE, ['postid']);
+        if (!$dbman->table_exists($table)) {
+            $dbman->create_table($table);
+        }
+
+        $lengths = [
+            'shortreply_enabled' => '1',
+            'shortreply_words' => '10',
+            'shortreply_chars' => '10',
+            'shortreply_count' => '10',
+            'shortreply_window' => '10',
+        ];
+        $table = new xmldb_table('local_forumcare_course');
+        $previous = 'timemodified';
+        foreach ($lengths as $name => $length) {
+            $field = new xmldb_field($name, XMLDB_TYPE_INTEGER, $length, null, null, null, null, $previous);
+            if (!$dbman->field_exists($table, $field)) {
+                $dbman->add_field($table, $field);
+            }
+            $previous = $name;
+        }
+        // Development builds of this feature kept the overrides per forum; they never shipped.
+        $table = new xmldb_table('local_forumcare_forum');
+        foreach (array_keys($lengths) as $name) {
+            $field = new xmldb_field($name);
+            if ($dbman->field_exists($table, $field)) {
+                $dbman->drop_field($table, $field);
+            }
+        }
+
+        local_forumcare_apply_shortreply_defaults();
+
+        upgrade_plugin_savepoint(true, 2026120500, 'local', 'forumcare');
+    }
+
     return true;
 }

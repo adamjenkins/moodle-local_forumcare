@@ -30,6 +30,7 @@ require_once($CFG->dirroot . '/local/forumcare/db/upgradelib.php');
  * @copyright  2026 Adam Jenkins <adam@wisecat.net>
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  * @covers     ::local_forumcare_repair_hidden_placeholders
+ * @covers     ::local_forumcare_apply_shortreply_defaults
  */
 final class upgradelib_test extends \advanced_testcase {
     /**
@@ -135,5 +136,61 @@ final class upgradelib_test extends \advanced_testcase {
         $this->assertSame('<p>Edited by the author</p>', $DB->get_field('forum_posts', 'message', ['id' => $post->id]));
         $original = $DB->get_field('local_forumcare_hidden', 'originalmessage', ['postid' => $post->id]);
         $this->assertSame('<p>Original rude text</p>', $original);
+    }
+
+    /**
+     * Upgrading from 1.2.2: the short-reply defaults are stored, values already saved are kept.
+     */
+    public function test_apply_shortreply_defaults(): void {
+        $this->resetAfterTest();
+        foreach (['shortreply_enabled', 'shortreply_words', 'shortreply_chars', 'shortreply_count', 'shortreply_window'] as $name) {
+            unset_config($name, 'local_forumcare');
+        }
+        set_config('shortreply_words', 5, 'local_forumcare');
+
+        local_forumcare_apply_shortreply_defaults();
+
+        $this->assertEquals(1, get_config('local_forumcare', 'shortreply_enabled'));
+        $this->assertEquals(5, get_config('local_forumcare', 'shortreply_words'));
+        $this->assertEquals(6, get_config('local_forumcare', 'shortreply_chars'));
+        $this->assertEquals(3, get_config('local_forumcare', 'shortreply_count'));
+        $this->assertEquals(DAYSECS, get_config('local_forumcare', 'shortreply_window'));
+        // The same values the settings page and the detection class use.
+        foreach (\local_forumcare\local\shortreplies::DEFAULTS as $name => $value) {
+            if ($name !== 'shortreply_words') {
+                $this->assertEquals($value, get_config('local_forumcare', $name), $name);
+            }
+        }
+    }
+
+    /**
+     * Upgrading from 1.2.2: report rows written without a type are reports against a post, and
+     * courses follow the site defaults; the existing queue and thresholds are unchanged.
+     */
+    public function test_existing_rows_after_upgrade(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $course = $this->getDataGenerator()->create_course(['summary' => '']);
+        $forum = $this->getDataGenerator()->create_module('forum', ['course' => $course->id]);
+        $user = $this->getDataGenerator()->create_user();
+        $discussion = $this->getDataGenerator()->get_plugin_generator('mod_forum')->create_discussion([
+            'course' => $course->id,
+            'forum' => $forum->id,
+            'userid' => $user->id,
+        ]);
+        // Written the way 1.2.2 wrote them: no type, no shortreply_* columns.
+        $reportid = $DB->insert_record('local_forumcare_report', (object) [
+            'postid' => $discussion->firstpost, 'discussionid' => $discussion->id, 'forumid' => $forum->id,
+            'courseid' => $course->id, 'reporterid' => get_admin()->id, 'reasonid' => 1,
+            'status' => 'pending', 'timecreated' => time(),
+        ]);
+        $DB->insert_record('local_forumcare_forum', (object) [
+            'forumid' => $forum->id, 'enabled' => 1, 'threshold_hide' => 2, 'timemodified' => time(),
+        ]);
+
+        $this->assertSame('post', $DB->get_field('local_forumcare_report', 'type', ['id' => $reportid]));
+        $this->assertSame(1, helper::count_open_reports_for_post((int) $discussion->firstpost));
+        $this->assertSame(2, helper::get_threshold((int) $forum->id, 'threshold_hide'));
+        $this->assertSame(3, helper::get_course_shortreply_setting((int) $course->id, 'shortreply_count'));
     }
 }

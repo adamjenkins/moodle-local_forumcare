@@ -194,11 +194,16 @@ class autoreport {
                   JOIN {forum_discussions} d ON d.id = p.discussion
                   JOIN {local_forumcare_forum} fc ON fc.forumid = d.forum AND fc.enabled = 1
              LEFT JOIN {local_forumcare_hidden} h ON h.postid = p.id
-             LEFT JOIN {local_forumcare_report} r ON r.postid = p.id AND r.reporterid = :reporterid
+             LEFT JOIN {local_forumcare_report} r ON r.postid = p.id AND r.reporterid = :reporterid AND r.type = :type
                  WHERE p.id > :fromid AND p.id <= :toid AND p.deleted = 0
                        AND h.id IS NULL AND r.id IS NULL
               ORDER BY p.id";
-        $rs = $DB->get_recordset_sql($sql, ['reporterid' => self::REPORTER_ID, 'fromid' => $fromid, 'toid' => $toid]);
+        $rs = $DB->get_recordset_sql($sql, [
+            'reporterid' => self::REPORTER_ID,
+            'type' => shortreplies::TYPE_POST,
+            'fromid' => $fromid,
+            'toid' => $toid,
+        ]);
 
         $rulesbycourse = [];
         $cmbyforum = [];
