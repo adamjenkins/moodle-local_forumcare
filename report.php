@@ -141,7 +141,8 @@ $relevantusers = $DB->get_records_sql(
 );
 $useroptions = [0 => get_string('allusers', 'local_forumcare')];
 foreach ($relevantusers as $u) {
-    $useroptions[$u->id] = fullname($u);
+    // The select prints option labels as HTML: escape the names.
+    $useroptions[$u->id] = s(fullname($u));
 }
 
 echo html_writer::start_tag('form', [

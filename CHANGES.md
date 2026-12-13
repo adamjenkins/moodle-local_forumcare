@@ -64,7 +64,24 @@ Repeated short replies detection, and grouping in the review queue.
 - Privacy: flags are exported to the student they are about and deleted
   with that student's data; the remembered grouping is exported as a user
   preference. Removed posts are exported to their author, deleted with the
-  author's data, and deleted with their forum or course.
+  author's data, and deleted with their forum or course. The ratings and
+  discussion subscriptions kept with a removed post are stored per user, so
+  each rater and subscriber gets them in an export and erasing their data
+  removes them (undoing the removal no longer brings them back); the
+  moderator who had hidden the post and a private reply's recipient are
+  covered too.
+- **Separate groups.** A short-replies flag still counts across the whole
+  course, but a moderator limited to their own groups sees only the
+  replies in their groups, with their count, and Hide posts and Remove
+  posts act on those replies only. A flag with none of their replies is not
+  listed for them.
+- **Language strings.** "Removed by a moderator" is never stored in the
+  post: the placeholder keeps no subject or text, as core does for an
+  erased post, and the discussion page and discussion list show the
+  language string in each viewer's language. The script gets the post ids
+  from a data block on the page and the label from the language pack.
+- The names in the review queue's reporter and reportee filters are
+  escaped.
 
 ## v1.2.2
 

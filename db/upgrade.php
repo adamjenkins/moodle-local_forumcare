@@ -243,5 +243,56 @@ function xmldb_local_forumcare_upgrade($oldversion) {
         upgrade_plugin_savepoint(true, 2026121300, 'local', 'forumcare');
     }
 
+    if ($oldversion < 2026121400) {
+        // Other users' data in a removed post (raters, subscribers, the moderator who hid it, a private
+        // reply's recipient) moves out of the JSON into its own fields and tables, for the privacy API.
+        $removed = new xmldb_table('local_forumcare_removed');
+        foreach (['hiddenby', 'privatereplyto'] as $name) {
+            $field = new xmldb_field($name, XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+            if (!$dbman->field_exists($removed, $field)) {
+                $dbman->add_field($removed, $field);
+            }
+        }
+
+        $table = new xmldb_table('local_forumcare_rmrating');
+        $table->add_field('id', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, XMLDB_SEQUENCE, null);
+        $table->add_field('removedid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('userid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('scaleid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('rating', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('timecreated', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('timemodified', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
+        $table->add_key('removedid', XMLDB_KEY_FOREIGN, ['removedid'], 'local_forumcare_removed', ['id']);
+        $table->add_index('userid', XMLDB_INDEX_NOTUNIQUE, ['userid']);
+        if (!$dbman->table_exists($table)) {
+            $dbman->create_table($table);
+        }
+
+        $table = new xmldb_table('local_forumcare_rmsub');
+        $table->add_field('id', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, XMLDB_SEQUENCE, null);
+        $table->add_field('removedid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('userid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('preference', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
+        $table->add_key('removedid', XMLDB_KEY_FOREIGN, ['removedid'], 'local_forumcare_removed', ['id']);
+        $table->add_index('userid', XMLDB_INDEX_NOTUNIQUE, ['userid']);
+        if (!$dbman->table_exists($table)) {
+            $dbman->create_table($table);
+        }
+
+        $ratingsdata = new xmldb_field('ratingsdata');
+        if ($dbman->field_exists($removed, $ratingsdata)) {
+            $rows = $DB->get_recordset('local_forumcare_removed');
+            foreach ($rows as $row) {
+                local_forumcare_upgrade_split_removed_json($row);
+            }
+            $rows->close();
+            $dbman->drop_field($removed, $ratingsdata);
+        }
+
+        upgrade_plugin_savepoint(true, 2026121400, 'local', 'forumcare');
+    }
+
     return true;
 }

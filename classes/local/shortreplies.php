@@ -409,14 +409,18 @@ class shortreplies {
     /**
      * The posts of each flag, oldest first.
      *
-     * Each has id, discussion, forumid, created, deleted and message (the original text when the post
-     * is hidden pending review or removed by a moderator), with hidden and removed flags, and userid
-     * (the author, also of a removed post).
+     * Each has id, discussion, forumid, groupid (of its discussion, null when the discussion is gone),
+     * created, deleted and message (the original text when the post is hidden pending review or removed
+     * by a moderator), with hidden and removed flags, and userid (the author, also of a removed post).
+     *
+     * A flag collects a student's short replies from the whole course. Given a viewer, only the replies
+     * in discussions the viewer may see under separate groups are returned.
      *
      * @param int[] $flagids
+     * @param int $viewerid The moderator looking, or 0 for every post.
      * @return array flag id => list of post records
      */
-    public static function get_flag_posts(array $flagids): array {
+    public static function get_flag_posts(array $flagids, int $viewerid = 0): array {
         global $DB;
         $result = array_fill_keys($flagids, []);
         if (!$flagids) {
@@ -424,24 +428,27 @@ class shortreplies {
         }
         [$insql, $params] = $DB->get_in_or_equal($flagids, SQL_PARAMS_NAMED);
         $rows = $DB->get_records_sql(
-            "SELECT fp.id AS fpid, fp.reportid, fp.postid AS id, p.discussion, d.forum, p.message, p.created, p.deleted,
-                    p.userid, h.id AS hiddenid, h.originalmessage, rm.id AS removedid, rm.discussionid AS removeddiscussion,
-                    rm.forumid AS removedforum, rm.message AS removedmessage, rm.created AS removedcreated,
-                    rm.userid AS removeduserid
+            "SELECT fp.id AS fpid, fp.reportid, r.courseid, fp.postid AS id, p.discussion, d.forum, d.groupid, p.message,
+                    p.created, p.deleted, p.userid, h.id AS hiddenid, h.originalmessage, rm.id AS removedid,
+                    rm.discussionid AS removeddiscussion, rm.forumid AS removedforum, rm.message AS removedmessage,
+                    rm.created AS removedcreated, rm.userid AS removeduserid
                FROM {local_forumcare_flagpost} fp
+               JOIN {local_forumcare_report} r ON r.id = fp.reportid
           LEFT JOIN {forum_posts} p ON p.id = fp.postid
-          LEFT JOIN {forum_discussions} d ON d.id = p.discussion
           LEFT JOIN {local_forumcare_hidden} h ON h.postid = fp.postid
           LEFT JOIN {" . removal::TABLE . "} rm ON rm.postid = fp.postid
+          LEFT JOIN {forum_discussions} d ON d.id = COALESCE(rm.discussionid, p.discussion)
               WHERE fp.reportid $insql AND (p.id IS NOT NULL OR rm.id IS NOT NULL)
            ORDER BY COALESCE(rm.created, p.created), fp.postid",
             $params
         );
+        $restricted = [];
         foreach ($rows as $row) {
             $post = (object) [
                 'id' => (int) $row->id,
                 'removed' => !empty($row->removedid),
                 'hidden' => !empty($row->hiddenid),
+                'groupid' => $row->groupid === null ? null : (int) $row->groupid,
             ];
             if ($post->removed) {
                 $post->discussion = (int) $row->removeddiscussion;
@@ -457,6 +464,13 @@ class shortreplies {
                 $post->created = (int) $row->created;
                 $post->userid = (int) $row->userid;
                 $post->deleted = (int) $row->deleted;
+            }
+            if ($viewerid) {
+                $courseid = (int) $row->courseid;
+                $restricted[$courseid] ??= helper::get_group_restricted_forums($courseid, $viewerid);
+                if (!helper::can_see_in_groups($restricted[$courseid], $post->forumid, $post->groupid)) {
+                    continue;
+                }
             }
             $result[(int) $row->reportid][] = $post;
         }

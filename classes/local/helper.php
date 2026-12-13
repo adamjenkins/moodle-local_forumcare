@@ -708,6 +708,25 @@ class helper {
     }
 
     /**
+     * Whether a discussion is one a moderator may see under separate groups.
+     *
+     * @param array $restricted get_group_restricted_forums() for the moderator in the course.
+     * @param int $forumid The discussion's forum.
+     * @param int|null $groupid The discussion's group; null when the discussion no longer exists.
+     * @return bool
+     */
+    public static function can_see_in_groups(array $restricted, int $forumid, ?int $groupid): bool {
+        [$forumids, $groupids] = $restricted;
+        if (!in_array($forumid, $forumids, true)) {
+            return true;
+        }
+        if ($groupid === null) {
+            return false;
+        }
+        return $groupid <= 0 || in_array($groupid, $groupids, true);
+    }
+
+    /**
      * SQL condition limiting report rows to the discussions a moderator may see
      * under separate groups (see get_group_restricted_forums()).
      *
@@ -745,6 +764,11 @@ class helper {
      */
     public static function can_moderate_report_group(\stdClass $report, int $userid): bool {
         global $DB;
+
+        if ($report->type === shortreplies::TYPE) {
+            // A flag spans the course: the moderator sees, and acts on, the replies in their groups.
+            return (bool) shortreplies::get_flag_posts([(int) $report->id], $userid)[(int) $report->id];
+        }
 
         [$forumids, $groupids] = self::get_group_restricted_forums((int) $report->courseid, $userid);
         if (!in_array((int) $report->forumid, $forumids, true)) {
@@ -1025,7 +1049,8 @@ class helper {
         if ($report->outcome === 'removed' && $action !== 'undo') {
             throw new \moodle_exception('errorpostremoved', 'local_forumcare');
         }
-        $posts = shortreplies::get_flag_posts([(int) $report->id])[(int) $report->id];
+        // Only the replies the moderator may see under separate groups: the flag is shared across groups.
+        $posts = shortreplies::get_flag_posts([(int) $report->id], $actorid)[(int) $report->id];
         // The posts still in the forum as the student's.
         $live = array_filter($posts, fn($post) => !$post->removed && !$post->deleted);
 

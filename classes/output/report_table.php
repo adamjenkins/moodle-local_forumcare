@@ -222,7 +222,7 @@ class report_table extends \table_sql {
                 $flagids[] = (int) $row->id;
             }
         }
-        $this->flagposts = \local_forumcare\local\shortreplies::get_flag_posts($flagids);
+        $this->flagposts = \local_forumcare\local\shortreplies::get_flag_posts($flagids, (int) $GLOBALS['USER']->id);
     }
 
     /**
@@ -325,13 +325,36 @@ class report_table extends \table_sql {
             LEFT JOIN {user} reportee ON reportee.id = ' . self::REPORTEE_SQL . '
             LEFT JOIN {forum_discussions} d ON d.id = r.discussionid';
 
-        // Under separate groups, a moderator without accessallgroups sees only their groups' reports.
-        [$groupsql, $groupparams] = \local_forumcare\local\helper::get_group_restriction_sql(
+        // Under separate groups, a moderator without accessallgroups sees only their groups' reports,
+        // and a short-replies flag (which spans the course) only while one of its replies is in their groups.
+        [$reportgroupsql, $groupparams] = \local_forumcare\local\helper::get_group_restriction_sql(
             $courseid,
             (int) $USER->id,
             'r.forumid',
             'd.groupid'
         );
+        [$flaggroupsql, $flaggroupparams] = \local_forumcare\local\helper::get_group_restriction_sql(
+            $courseid,
+            (int) $USER->id,
+            'fd.forum',
+            'fd.groupid'
+        );
+        if ($reportgroupsql === '1 = 1') {
+            $groupsql = '1 = 1';
+        } else {
+            $groupsql = "((r.type <> :grpflagtype AND $reportgroupsql)
+                OR (r.type = :grpflagtype2 AND EXISTS (
+                    SELECT 1
+                      FROM {local_forumcare_flagpost} ffp
+                 LEFT JOIN {forum_posts} fpp ON fpp.id = ffp.postid
+                 LEFT JOIN {local_forumcare_removed} frm ON frm.postid = ffp.postid
+                      JOIN {forum_discussions} fd ON fd.id = COALESCE(frm.discussionid, fpp.discussion)
+                     WHERE ffp.reportid = r.id AND $flaggroupsql)))";
+            $groupparams += $flaggroupparams + [
+                'grpflagtype' => \local_forumcare\local\shortreplies::TYPE,
+                'grpflagtype2' => \local_forumcare\local\shortreplies::TYPE,
+            ];
+        }
         $where = ['r.courseid = :courseid', $groupsql];
         $params = ['courseid' => $courseid] + $groupparams;
 
@@ -496,7 +519,10 @@ class report_table extends \table_sql {
     protected function flag_posts(\stdClass $row): array {
         $flagid = (int) $row->id;
         if (!isset($this->flagposts[$flagid])) {
-            $this->flagposts[$flagid] = \local_forumcare\local\shortreplies::get_flag_posts([$flagid])[$flagid];
+            $this->flagposts[$flagid] = \local_forumcare\local\shortreplies::get_flag_posts(
+                [$flagid],
+                (int) $GLOBALS['USER']->id
+            )[$flagid];
         }
         return $this->flagposts[$flagid];
     }

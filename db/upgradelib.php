@@ -114,3 +114,51 @@ function local_forumcare_apply_shortreply_defaults(): void {
         }
     }
 }
+
+/**
+ * Move the other users' data out of a removed post's JSON (2026121400): ratings and subscriptions
+ * into their own tables, the moderator who hid it and a private reply's recipient into fields.
+ *
+ * @param stdClass $row A local_forumcare_removed row with its old ratingsdata field.
+ * @return void
+ */
+function local_forumcare_upgrade_split_removed_json(stdClass $row): void {
+    global $DB;
+
+    foreach (json_decode((string) $row->ratingsdata, true) ?: [] as $rating) {
+        $DB->insert_record('local_forumcare_rmrating', (object) [
+            'removedid' => $row->id,
+            'userid' => (int) $rating['userid'],
+            'scaleid' => (int) $rating['scaleid'],
+            'rating' => (int) $rating['rating'],
+            'timecreated' => (int) ($rating['timecreated'] ?? 0),
+            'timemodified' => (int) ($rating['timemodified'] ?? 0),
+        ]);
+    }
+
+    $update = ['id' => $row->id];
+    if ($row->discussiondata) {
+        $data = json_decode($row->discussiondata, true);
+        foreach ($data['subscriptions'] ?? [] as $subscription) {
+            $DB->insert_record('local_forumcare_rmsub', (object) [
+                'removedid' => $row->id,
+                'userid' => (int) $subscription['userid'],
+                'preference' => (int) ($subscription['preference'] ?? 0),
+            ]);
+        }
+        $discussion = $data['discussion'] ?? $data;
+        $discussion['usermodified'] = 0;
+        $update['discussiondata'] = json_encode($discussion);
+    }
+    if ($row->hiddendata) {
+        $hidden = json_decode($row->hiddendata, true);
+        $update['hiddenby'] = (int) ($hidden['hiddenby'] ?? 0);
+        unset($hidden['hiddenby']);
+        $update['hiddendata'] = json_encode($hidden);
+    }
+    $post = json_decode($row->postdata, true);
+    $update['privatereplyto'] = (int) ($post['privatereplyto'] ?? 0);
+    $post['privatereplyto'] = 0;
+    $update['postdata'] = json_encode($post);
+    $DB->update_record('local_forumcare_removed', (object) $update);
+}

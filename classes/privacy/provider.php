@@ -78,7 +78,19 @@ class provider implements
             'created' => 'privacy:metadata:local_forumcare_removed:created',
             'removedby' => 'privacy:metadata:local_forumcare_removed:removedby',
             'timeremoved' => 'privacy:metadata:local_forumcare_removed:timeremoved',
+            'hiddenby' => 'privacy:metadata:local_forumcare_removed:hiddenby',
+            'privatereplyto' => 'privacy:metadata:local_forumcare_removed:privatereplyto',
         ], 'privacy:metadata:local_forumcare_removed');
+        $collection->add_database_table('local_forumcare_rmrating', [
+            'userid' => 'privacy:metadata:local_forumcare_rmrating:userid',
+            'rating' => 'privacy:metadata:local_forumcare_rmrating:rating',
+            'timecreated' => 'privacy:metadata:local_forumcare_rmrating:timecreated',
+            'timemodified' => 'privacy:metadata:local_forumcare_rmrating:timemodified',
+        ], 'privacy:metadata:local_forumcare_rmrating');
+        $collection->add_database_table('local_forumcare_rmsub', [
+            'userid' => 'privacy:metadata:local_forumcare_rmsub:userid',
+            'preference' => 'privacy:metadata:local_forumcare_rmsub:preference',
+        ], 'privacy:metadata:local_forumcare_rmsub');
 
         return $collection;
     }
@@ -138,17 +150,27 @@ class provider implements
                      WHERE p.userid = :userid";
         $contextlist->add_from_sql($flagsql, ['contextlevel' => CONTEXT_MODULE, 'userid' => $userid]);
 
-        // Removed posts kept for undoing: their authors and the moderators who removed them.
+        // Removed posts kept for undoing: their authors, the moderators who removed or hid them, a private
+        // reply's recipient, and the users whose ratings and subscriptions are kept with them.
         $removedsql = "SELECT ctx.id
                          FROM {local_forumcare_removed} rm
                          JOIN {course_modules} cm ON cm.instance = rm.forumid AND cm.course = rm.courseid
                          JOIN {modules} m ON m.id = cm.module AND m.name = 'forum'
                          JOIN {context} ctx ON ctx.instanceid = cm.id AND ctx.contextlevel = :contextlevel
-                        WHERE rm.userid = :userid1 OR rm.removedby = :userid2";
+                        WHERE rm.userid = :userid1 OR rm.removedby = :userid2 OR rm.hiddenby = :userid3
+                              OR rm.privatereplyto = :userid4
+                              OR EXISTS (SELECT 1 FROM {local_forumcare_rmrating} rr
+                                          WHERE rr.removedid = rm.id AND rr.userid = :userid5)
+                              OR EXISTS (SELECT 1 FROM {local_forumcare_rmsub} rs
+                                          WHERE rs.removedid = rm.id AND rs.userid = :userid6)";
         $contextlist->add_from_sql($removedsql, [
             'contextlevel' => CONTEXT_MODULE,
             'userid1' => $userid,
             'userid2' => $userid,
+            'userid3' => $userid,
+            'userid4' => $userid,
+            'userid5' => $userid,
+            'userid6' => $userid,
         ]);
 
         return $contextlist;
@@ -261,24 +283,49 @@ class provider implements
                 $hiddendata[] = $entry;
             }
 
-            // Removed posts kept for undoing. The author gets their post back, with its files;
-            // the moderator who removed it gets a record of the action without the content.
-            $removedrows = $DB->get_records_select(
-                'local_forumcare_removed',
-                'forumid = :forumid AND (userid = :userid1 OR removedby = :userid2)',
-                ['forumid' => $cm->instance, 'userid1' => $userid, 'userid2' => $userid],
-                'id'
+            // Removed posts kept for undoing. The author, and a private reply's recipient, get the post with its
+            // files; the moderators who removed or hid it a record of that; raters their rating; subscribers
+            // their subscription to the discussion.
+            $removedrows = $DB->get_records_sql(
+                "SELECT rm.*, rr.rating AS myrating, rr.timemodified AS myratingtime, rs.preference AS mysubscription,
+                        rs.id AS mysubscriptionid
+                   FROM {local_forumcare_removed} rm
+              LEFT JOIN {local_forumcare_rmrating} rr ON rr.removedid = rm.id AND rr.userid = :userid5
+              LEFT JOIN {local_forumcare_rmsub} rs ON rs.removedid = rm.id AND rs.userid = :userid6
+                  WHERE rm.forumid = :forumid
+                        AND (rm.userid = :userid1 OR rm.removedby = :userid2 OR rm.hiddenby = :userid3
+                             OR rm.privatereplyto = :userid4 OR rr.id IS NOT NULL OR rs.id IS NOT NULL)
+               ORDER BY rm.id",
+                ['forumid' => $cm->instance] + array_fill_keys(
+                    ['userid1', 'userid2', 'userid3', 'userid4', 'userid5', 'userid6'],
+                    $userid
+                )
             );
             $removeddata = [];
             $subcontext = [get_string('pluginname', 'local_forumcare'), get_string('privacy:removedposts', 'local_forumcare')];
             foreach ($removedrows as $removed) {
                 $isauthor = ((int) $removed->userid === (int) $userid);
+                $roles = [];
+                foreach (
+                    [
+                        'author' => $isauthor,
+                        'recipient' => (int) $removed->privatereplyto === (int) $userid,
+                        'moderator' => (int) $removed->removedby === (int) $userid,
+                        'hiddenby' => (int) $removed->hiddenby === (int) $userid,
+                        'rater' => $removed->myrating !== null,
+                        'subscriber' => $removed->mysubscriptionid !== null,
+                    ] as $role => $has
+                ) {
+                    if ($has) {
+                        $roles[] = $role;
+                    }
+                }
                 $entry = [
                     'postid' => $removed->postid,
-                    'role' => $isauthor ? 'author' : 'moderator',
+                    'role' => implode(', ', $roles),
                     'timeremoved' => \core_privacy\local\request\transform::datetime($removed->timeremoved),
                 ];
-                if ($isauthor) {
+                if ($isauthor || in_array('recipient', $roles, true)) {
                     $postcontext = array_merge($subcontext, [(string) $removed->postid]);
                     $entry['subject'] = format_string((string) $removed->subject, true, ['context' => $context]);
                     $entry['message'] = writer::with_context($context)->rewrite_pluginfile_urls(
@@ -292,6 +339,13 @@ class provider implements
                     foreach (\local_forumcare\local\removal::FILEAREAS as $ownarea) {
                         writer::with_context($context)->export_area_files($postcontext, 'local_forumcare', $ownarea, $removed->id);
                     }
+                }
+                if ($removed->myrating !== null) {
+                    $entry['yourrating'] = (int) $removed->myrating;
+                    $entry['yourratingtime'] = \core_privacy\local\request\transform::datetime($removed->myratingtime);
+                }
+                if ($removed->mysubscriptionid !== null) {
+                    $entry['yoursubscription'] = (int) $removed->mysubscription;
                 }
                 $removeddata[] = $entry;
             }
@@ -428,6 +482,25 @@ class provider implements
             "SELECT removedby FROM {local_forumcare_removed} WHERE forumid = :forumid AND removedby > 0",
             $params
         );
+        $userlist->add_from_sql(
+            'hiddenby',
+            "SELECT hiddenby FROM {local_forumcare_removed} WHERE forumid = :forumid AND hiddenby > 0",
+            $params
+        );
+        $userlist->add_from_sql(
+            'privatereplyto',
+            "SELECT privatereplyto FROM {local_forumcare_removed} WHERE forumid = :forumid AND privatereplyto > 0",
+            $params
+        );
+        foreach (['local_forumcare_rmrating', 'local_forumcare_rmsub'] as $table) {
+            $userlist->add_from_sql(
+                'userid',
+                "SELECT k.userid FROM {" . $table . "} k
+                   JOIN {local_forumcare_removed} rm ON rm.id = k.removedid
+                  WHERE rm.forumid = :forumid",
+                $params
+            );
+        }
 
         // Moderators who hid a post and the authors whose content is backed up.
         $hiddenfrom = "FROM {local_forumcare_hidden} h
@@ -563,6 +636,16 @@ class provider implements
             ['rmforumid' => $forumid] + $removedparams
         );
         $DB->set_field_select('local_forumcare_removed', 'removedby', 0, "forumid = :forumid AND removedby $insql", $params);
+        $DB->set_field_select('local_forumcare_removed', 'hiddenby', 0, "forumid = :forumid AND hiddenby $insql", $params);
+        // Their ratings and subscriptions kept with other people's removed posts go, so a restore cannot bring
+        // them back. A private reply's recipient keeps no data of their own here (the post is its author's).
+        foreach (['local_forumcare_rmrating', 'local_forumcare_rmsub'] as $table) {
+            $DB->delete_records_select(
+                $table,
+                "userid $insql AND removedid IN (SELECT id FROM {local_forumcare_removed} WHERE forumid = :forumid)",
+                $params
+            );
+        }
     }
 
     /**

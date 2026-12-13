@@ -25,7 +25,7 @@
 defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'local_forumcare';
-$plugin->version   = 2026121300;
+$plugin->version   = 2026121400;
 $plugin->requires  = 2025041400;
 $plugin->supported = [500, 503];
 $plugin->release   = '1.2.2';

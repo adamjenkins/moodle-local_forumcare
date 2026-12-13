@@ -164,12 +164,21 @@ class removal {
 
         // A post hidden pending review: its original text is in the hidden backup.
         $hidden = $DB->get_record('local_forumcare_hidden', ['postid' => $post->id]);
+        // Other users' data goes into fields and tables of its own, for the privacy API: the discussion's
+        // last poster is recalculated on restore, its subscribers are in local_forumcare_rmsub, the post's
+        // raters in local_forumcare_rmrating, who hid it and a private reply's recipient in fields.
         $discussiondata = null;
+        $subscriptions = [];
         if ($isfirst) {
-            $discussiondata = [
-                'discussion' => $discussion,
-                'subscriptions' => array_values($DB->get_records('forum_discussion_subs', ['discussion' => $discussion->id])),
-            ];
+            $discussiondata = clone $discussion;
+            $discussiondata->usermodified = 0;
+            $subscriptions = $DB->get_records('forum_discussion_subs', ['discussion' => $discussion->id]);
+        }
+        $postdata = clone $post;
+        $postdata->privatereplyto = 0;
+        $hiddendata = $hidden ? clone $hidden : null;
+        if ($hiddendata) {
+            unset($hiddendata->hiddenby);
         }
         $ratings = $DB->get_records('rating', [
             'contextid' => $context->id,
@@ -190,15 +199,34 @@ class removal {
             'messageformat' => $hidden ? $hidden->originalmessageformat : $post->messageformat,
             'created' => $post->created,
             'placeholder' => $hasreplies ? 1 : 0,
-            'postdata' => json_encode($post),
+            'postdata' => json_encode($postdata),
             'discussiondata' => $discussiondata ? json_encode($discussiondata) : null,
-            'ratingsdata' => json_encode(array_values($ratings)),
             'tagsdata' => json_encode(array_values($tags)),
-            'hiddendata' => $hidden ? json_encode($hidden) : null,
+            'hiddendata' => $hiddendata ? json_encode($hiddendata) : null,
+            'hiddenby' => $hidden ? (int) $hidden->hiddenby : 0,
+            'privatereplyto' => (int) ($post->privatereplyto ?? 0),
             'reportids' => json_encode(array_map('intval', array_keys($reports))),
             'removedby' => $actorid,
             'timeremoved' => $now,
         ]);
+
+        foreach ($ratings as $rating) {
+            $DB->insert_record('local_forumcare_rmrating', (object) [
+                'removedid' => $removedid,
+                'userid' => $rating->userid,
+                'scaleid' => $rating->scaleid,
+                'rating' => $rating->rating,
+                'timecreated' => $rating->timecreated,
+                'timemodified' => $rating->timemodified,
+            ]);
+        }
+        foreach ($subscriptions as $subscription) {
+            $DB->insert_record('local_forumcare_rmsub', (object) [
+                'removedid' => $removedid,
+                'userid' => $subscription->userid,
+                'preference' => $subscription->preference,
+            ]);
+        }
 
         // The files are copied before core deletes them with the post.
         $fs = get_file_storage();
@@ -258,12 +286,14 @@ class removal {
         forum_tp_delete_read_records(-1, $post->id);
 
         // The modified time is kept: the discussion must not jump to the top of the list.
+        // Subject and message are emptied as core empties an erased post: a deleted post is shown with
+        // core's language strings, which the discussion page relabels with forum care's (hook_callbacks).
         $DB->update_record('forum_posts', (object) [
             'id' => $post->id,
             'userid' => $guestid,
-            'subject' => get_string('postremovedsubject', 'local_forumcare'),
-            'message' => \html_writer::div(get_string('postremovedsubject', 'local_forumcare'), 'alert alert-info'),
-            'messageformat' => FORMAT_HTML,
+            'subject' => '',
+            'message' => '',
+            'messageformat' => FORMAT_PLAIN,
             'messagetrust' => 0,
             'attachment' => '',
             'totalscore' => 0,
@@ -272,10 +302,12 @@ class removal {
             'deleted' => 1,
         ]);
         if (empty($post->parent)) {
-            // The discussion list shows the first post's subject and author.
+            // The discussion list shows the first post's subject and author. A discussion needs a name
+            // (breadcrumbs, the app, search), so it takes the language pack's text in the site's language;
+            // the discussion list relabels it in each viewer's language.
             $DB->update_record('forum_discussions', (object) [
                 'id' => $discussion->id,
-                'name' => get_string('postremovedsubject', 'local_forumcare'),
+                'name' => (new \lang_string('postremovedsubject', 'local_forumcare'))->out($CFG->lang),
                 'userid' => $guestid,
             ]);
         }
@@ -317,6 +349,7 @@ class removal {
                 throw new \moodle_exception('errorcannotremovepost', 'local_forumcare');
             }
             $post = (object) json_decode($removed->postdata, true);
+            $post->privatereplyto = (int) $removed->privatereplyto;
             $discussiondata = $removed->discussiondata ? json_decode($removed->discussiondata, true) : null;
 
             $live = $DB->get_record('forum_posts', ['id' => $postid]);
@@ -361,7 +394,7 @@ class removal {
      * @param \stdClass $removed The local_forumcare_removed row.
      * @param \stdClass $post The post row as it was.
      * @param \stdClass|false $live The placeholder row still in the forum, if any.
-     * @param array|null $discussiondata The discussion row and subscriptions, for a first post.
+     * @param array|null $discussiondata The discussion row, for a first post.
      * @param \context_module $context
      * @return void
      */
@@ -378,7 +411,7 @@ class removal {
         if ($live) {
             $DB->update_record('forum_posts', $post);
             if ($discussiondata && $DB->record_exists('forum_discussions', ['id' => $post->discussion])) {
-                $original = (object) $discussiondata['discussion'];
+                $original = (object) $discussiondata;
                 $DB->update_record('forum_discussions', (object) [
                     'id' => $original->id,
                     'name' => $original->name,
@@ -387,10 +420,15 @@ class removal {
             }
         } else {
             if (!$DB->record_exists('forum_discussions', ['id' => $post->discussion])) {
-                $DB->insert_record_raw('forum_discussions', $discussiondata['discussion'], false, false, true);
-                foreach ($discussiondata['subscriptions'] as $subscription) {
-                    unset($subscription['id']);
-                    $DB->insert_record('forum_discussion_subs', (object) $subscription);
+                // Its last poster is set again by forum_discussion_update_last_post() below.
+                $DB->insert_record_raw('forum_discussions', $discussiondata, false, false, true);
+                foreach (self::kept_rows('local_forumcare_rmsub', (int) $removed->id) as $subscription) {
+                    $DB->insert_record('forum_discussion_subs', (object) [
+                        'forum' => $removed->forumid,
+                        'userid' => $subscription->userid,
+                        'discussion' => $post->discussion,
+                        'preference' => $subscription->preference,
+                    ]);
                 }
             }
             if (!empty($post->parent) && !$DB->record_exists('forum_posts', ['id' => $post->parent])) {
@@ -412,10 +450,18 @@ class removal {
             $fs->delete_area_files($context->id, 'local_forumcare', $ownarea, $removed->id);
         }
 
-        foreach (json_decode((string) $removed->ratingsdata, true) ?: [] as $rating) {
-            unset($rating['id']);
-            $rating['contextid'] = $context->id;
-            $DB->insert_record('rating', (object) $rating);
+        foreach (self::kept_rows('local_forumcare_rmrating', (int) $removed->id) as $rating) {
+            $DB->insert_record('rating', (object) [
+                'contextid' => $context->id,
+                'component' => 'mod_forum',
+                'ratingarea' => 'post',
+                'itemid' => $postid,
+                'scaleid' => $rating->scaleid,
+                'rating' => $rating->rating,
+                'userid' => $rating->userid,
+                'timecreated' => $rating->timecreated,
+                'timemodified' => $rating->timemodified,
+            ]);
         }
         $tags = json_decode((string) $removed->tagsdata, true) ?: [];
         if ($tags) {
@@ -424,6 +470,7 @@ class removal {
         if ($removed->hiddendata && !$DB->record_exists('local_forumcare_hidden', ['postid' => $postid])) {
             $hidden = json_decode($removed->hiddendata, true);
             unset($hidden['id']);
+            $hidden['hiddenby'] = (int) $removed->hiddenby;
             $DB->insert_record('local_forumcare_hidden', (object) $hidden);
         }
 
@@ -438,6 +485,7 @@ class removal {
             );
         }
 
+        self::delete_children([(int) $removed->id]);
         $DB->delete_records(self::TABLE, ['id' => $removed->id]);
         forum_discussion_update_last_post($post->discussion);
     }
@@ -482,6 +530,22 @@ class removal {
     }
 
     /**
+     * The discussions of a forum headed by the placeholder of a removed first post.
+     *
+     * @param int $forumid
+     * @return int[]
+     */
+    public static function get_placeholder_discussionids(int $forumid): array {
+        global $DB;
+        return array_map('intval', $DB->get_fieldset_select(
+            self::TABLE,
+            'discussionid',
+            'forumid = :forumid AND placeholder = 1 AND discussiondata IS NOT NULL',
+            ['forumid' => $forumid]
+        ));
+    }
+
+    /**
      * Delete stored removed posts and their files.
      *
      * @param string $select SQL condition on {local_forumcare_removed}.
@@ -504,8 +568,41 @@ class removal {
             // Otherwise the files went with the forum's context.
         }
         if ($rows) {
+            self::delete_children(array_keys($rows));
             $DB->delete_records_list(self::TABLE, 'id', array_keys($rows));
         }
+    }
+
+    /**
+     * The ratings or subscriptions kept with a removed post whose users still exist: an account deleted
+     * since gets nothing back.
+     *
+     * @param string $table local_forumcare_rmrating or local_forumcare_rmsub.
+     * @param int $removedid
+     * @return \stdClass[]
+     */
+    protected static function kept_rows(string $table, int $removedid): array {
+        global $DB;
+        return $DB->get_records_sql(
+            "SELECT k.*
+               FROM {" . $table . "} k
+               JOIN {user} u ON u.id = k.userid AND u.deleted = 0
+              WHERE k.removedid = :removedid
+           ORDER BY k.id",
+            ['removedid' => $removedid]
+        );
+    }
+
+    /**
+     * Delete the ratings and subscriptions kept with removed posts.
+     *
+     * @param int[] $removedids
+     * @return void
+     */
+    protected static function delete_children(array $removedids): void {
+        global $DB;
+        $DB->delete_records_list('local_forumcare_rmrating', 'removedid', $removedids);
+        $DB->delete_records_list('local_forumcare_rmsub', 'removedid', $removedids);
     }
 
     /**

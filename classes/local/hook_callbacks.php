@@ -36,7 +36,7 @@ class hook_callbacks {
     public static function before_footer(\core\hook\output\before_footer_html_generation $hook): void {
         global $PAGE;
 
-        self::label_removed_posts();
+        self::label_removed_posts($hook);
 
         if (!isloggedin() || isguestuser()) {
             return;
@@ -59,28 +59,39 @@ class hook_callbacks {
     }
 
     /**
-     * On a discussion page, have the placeholders of posts removed by a moderator read
-     * "Removed by a moderator" instead of mod_forum's text for deleted posts.
+     * On a forum's discussion list and on a discussion page, have what forum care removed read
+     * "Removed by a moderator", in the viewer's language, instead of mod_forum's text for deleted posts.
      *
+     * The ids go into the page as a JSON data block, not as js_call_amd arguments, so the call stays the
+     * same size however many posts were removed; the script takes the label from the language pack.
+     *
+     * @param \core\hook\output\before_footer_html_generation $hook
      * @return void
      */
-    protected static function label_removed_posts(): void {
+    protected static function label_removed_posts(\core\hook\output\before_footer_html_generation $hook): void {
         global $PAGE;
 
-        if ($PAGE->pagetype !== 'mod-forum-discuss' || $PAGE->cm === null || $PAGE->cm->modname !== 'forum') {
+        if ($PAGE->cm === null || $PAGE->cm->modname !== 'forum') {
             return;
         }
-        $discussionid = (int) $PAGE->url->get_param('d');
-        if (!$discussionid) {
+        $postids = [];
+        $discussionids = [];
+        if ($PAGE->pagetype === 'mod-forum-discuss') {
+            $discussionid = (int) $PAGE->url->get_param('d');
+            if ($discussionid) {
+                $postids = removal::get_placeholder_postids($discussionid);
+            }
+        } else if ($PAGE->pagetype === 'mod-forum-view') {
+            $discussionids = removal::get_placeholder_discussionids((int) $PAGE->cm->instance);
+        }
+        if (!$postids && !$discussionids) {
             return;
         }
-        $postids = removal::get_placeholder_postids($discussionid);
-        if ($postids) {
-            $PAGE->requires->js_call_amd(
-                'local_forumcare/removed_posts',
-                'init',
-                [$postids, get_string('postremovedsubject', 'local_forumcare')]
-            );
-        }
+        $hook->add_html(\html_writer::tag(
+            'script',
+            json_encode(['posts' => $postids, 'discussions' => $discussionids]),
+            ['type' => 'application/json', 'id' => 'local-forumcare-removed']
+        ));
+        $PAGE->requires->js_call_amd('local_forumcare/removed_posts', 'init');
     }
 }

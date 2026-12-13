@@ -31,6 +31,7 @@ require_once($CFG->dirroot . '/local/forumcare/db/upgradelib.php');
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  * @covers     ::local_forumcare_repair_hidden_placeholders
  * @covers     ::local_forumcare_apply_shortreply_defaults
+ * @covers     ::local_forumcare_upgrade_split_removed_json
  */
 final class upgradelib_test extends \advanced_testcase {
     /**
@@ -192,5 +193,38 @@ final class upgradelib_test extends \advanced_testcase {
         $this->assertSame(1, helper::count_open_reports_for_post((int) $discussion->firstpost));
         $this->assertSame(2, helper::get_threshold((int) $forum->id, 'threshold_hide'));
         $this->assertSame(3, helper::get_course_shortreply_setting((int) $course->id, 'shortreply_count'));
+    }
+
+    /**
+     * A removed post stored before 2026121400 has its raters, subscribers, the moderator who hid it and a
+     * private reply's recipient moved out of the JSON into their own tables and fields.
+     */
+    public function test_split_removed_json(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $id = $DB->insert_record('local_forumcare_removed', (object) [
+            'postid' => 5, 'discussionid' => 4, 'forumid' => 3, 'courseid' => 2, 'userid' => 10,
+            'postdata' => json_encode(['id' => 5, 'userid' => 10, 'privatereplyto' => 12]),
+            'hiddendata' => json_encode(['postid' => 5, 'hiddenby' => 13, 'originalmessage' => 'x']),
+        ]);
+        $row = $DB->get_record('local_forumcare_removed', ['id' => $id]);
+        $row->ratingsdata = json_encode([['id' => 1, 'userid' => 14, 'scaleid' => 10, 'rating' => 3,
+            'timecreated' => 100, 'timemodified' => 200]]);
+        $row->discussiondata = json_encode(['discussion' => ['id' => 4, 'usermodified' => 15],
+            'subscriptions' => [['id' => 1, 'userid' => 16, 'discussion' => 4, 'preference' => 99]]]);
+
+        local_forumcare_upgrade_split_removed_json($row);
+
+        $after = $DB->get_record('local_forumcare_removed', ['id' => $id]);
+        $this->assertEquals(12, $after->privatereplyto);
+        $this->assertEquals(0, json_decode($after->postdata, true)['privatereplyto']);
+        $this->assertEquals(13, $after->hiddenby);
+        $this->assertArrayNotHasKey('hiddenby', json_decode($after->hiddendata, true));
+        $this->assertSame(['id' => 4, 'usermodified' => 0], json_decode($after->discussiondata, true));
+        $rating = $DB->get_record('local_forumcare_rmrating', ['removedid' => $id], '*', MUST_EXIST);
+        $this->assertEquals([14, 10, 3, 100, 200], [$rating->userid, $rating->scaleid, $rating->rating,
+            $rating->timecreated, $rating->timemodified]);
+        $sub = $DB->get_record('local_forumcare_rmsub', ['removedid' => $id], '*', MUST_EXIST);
+        $this->assertEquals([16, 99], [$sub->userid, $sub->preference]);
     }
 }

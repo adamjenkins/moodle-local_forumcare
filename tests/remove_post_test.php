@@ -172,7 +172,9 @@ final class remove_post_test extends \advanced_testcase {
         $this->assertEquals(1, $row->deleted);
         $this->assertEquals($CFG->siteguest, $row->userid);
         $this->assertStringNotContainsString('idiots', $row->message . $row->subject);
-        $this->assertSame('Removed by a moderator', $row->subject);
+        // Emptied as core empties an erased post: the wording comes from language strings when shown.
+        $this->assertSame('', $row->subject);
+        $this->assertSame('', $row->message);
         $this->assertSame('', $row->attachment);
         $this->assertFalse($DB->record_exists('local_forumcare_hidden', ['postid' => $post->id]));
         $this->assertTrue(get_file_storage()->is_area_empty($context->id, 'mod_forum', 'attachment', $post->id));
@@ -293,7 +295,7 @@ final class remove_post_test extends \advanced_testcase {
 
         $this->assertFalse($DB->record_exists('forum_discussions', ['id' => $lonely->id]));
         $discussion = $DB->get_record('forum_discussions', ['id' => $answered->id]);
-        $this->assertSame('Removed by a moderator', $discussion->name);
+        $this->assertSame(get_string('postremovedsubject', 'local_forumcare'), $discussion->name);
         $this->assertEquals($CFG->siteguest, $discussion->userid);
         $this->assertSame(0, $DB->count_records('forum_discussions', ['userid' => $this->student->id]));
 
@@ -665,5 +667,92 @@ final class remove_post_test extends \advanced_testcase {
             $this->assertSame('errorcannotremovepost', $e->errorcode);
         }
         $this->assertTrue($DB->record_exists('forum_posts', ['id' => $post->id, 'deleted' => 0]));
+    }
+
+    /**
+     * The discussion page and the discussion list get the removed posts' ids as a JSON data block, the same
+     * size of script call however many there are, and the label is left to the language pack.
+     */
+    public function test_relabel_data_block(): void {
+        global $DB;
+        $post = $this->post($this->student, 0, 'Rude.');
+        $this->post($this->other, (int) $post->id, 'Hm.');
+        helper::apply_moderation($this->report($post, $this->other), 'remove', (int) $this->teacher->id);
+        $first = $this->report($DB->get_record('forum_posts', ['id' => $this->discussion->firstpost]), $this->other);
+        helper::apply_moderation($first, 'remove', (int) $this->teacher->id);
+        $cm = get_coursemodule_from_instance('forum', $this->forum->id);
+        $this->setUser($this->other);
+
+        $data = function (string $pagetype, array $params) use ($cm): ?array {
+            $page = new \moodle_page();
+            $page->set_cm($cm);
+            $page->set_pagetype($pagetype);
+            $script = $pagetype === 'mod-forum-view' ? 'view' : 'discuss';
+            $page->set_url(new \moodle_url('/mod/forum/' . $script . '.php', $params));
+            $GLOBALS['PAGE'] = $page;
+            $hook = new \core\hook\output\before_footer_html_generation($page->get_renderer('core'));
+            \local_forumcare\local\hook_callbacks::before_footer($hook);
+            $pattern = '~<script type="application/json" id="local-forumcare-removed">(.*?)</script>~';
+            if (!preg_match($pattern, $hook->get_output(), $m)) {
+                return null;
+            }
+            return json_decode($m[1], true);
+        };
+
+        $discuss = $data('mod-forum-discuss', ['d' => $this->discussion->id]);
+        $this->assertNotNull($discuss, 'No data block on the discussion page');
+        $this->assertEqualsCanonicalizing([(int) $post->id, (int) $this->discussion->firstpost], $discuss['posts']);
+        $this->assertStringNotContainsString('Removed by a moderator', json_encode($discuss));
+        $view = $data('mod-forum-view', ['id' => $cm->id]);
+        $this->assertSame([(int) $this->discussion->id], $view['discussions']);
+        $this->assertSame([], $view['posts']);
+    }
+
+    /**
+     * Privacy: a rater's rating kept with a removed post is theirs. It is in their export, and after their
+     * data is erased, undoing the removal does not bring it back.
+     */
+    public function test_privacy_rater_of_removed_post(): void {
+        global $CFG, $DB;
+        require_once($CFG->dirroot . '/rating/lib.php');
+        $forum = $this->getDataGenerator()->create_module('forum', [
+            'course' => $this->course->id, 'assessed' => RATING_AGGREGATE_SUM, 'scale' => 10,
+        ]);
+        helper::set_forum_enabled((int) $forum->id, true);
+        $discussion = $this->getDataGenerator()->get_plugin_generator('mod_forum')->create_discussion([
+            'course' => $this->course->id, 'forum' => $forum->id, 'userid' => $this->teacher->id, 'name' => 'Rated',
+        ]);
+        $post = $this->getDataGenerator()->get_plugin_generator('mod_forum')->create_post([
+            'discussion' => $discussion->id, 'parent' => $discussion->firstpost, 'userid' => $this->student->id,
+            'message' => 'Spam.',
+        ]);
+        $cm = get_coursemodule_from_instance('forum', $forum->id);
+        $context = \context_module::instance($cm->id);
+        $rater = $this->getDataGenerator()->create_and_enrol($this->course, 'student');
+        $DB->insert_record('rating', (object) [
+            'contextid' => $context->id, 'component' => 'mod_forum', 'ratingarea' => 'post',
+            'itemid' => $post->id, 'scaleid' => 10, 'rating' => 3, 'userid' => $rater->id,
+            'timecreated' => time(), 'timemodified' => time(),
+        ]);
+        $reportid = $this->report($post, $this->other);
+        helper::apply_moderation($reportid, 'remove', (int) $this->teacher->id);
+
+        // The rater is found, and gets their rating in an export.
+        $contexts = array_map('intval', privacy\provider::get_contexts_for_userid((int) $rater->id)->get_contextids());
+        $this->assertContains((int) $context->id, $contexts);
+        $userlist = new \core_privacy\local\request\userlist($context, 'local_forumcare');
+        privacy\provider::get_users_in_context($userlist);
+        $this->assertContains((int) $rater->id, array_map('intval', $userlist->get_userids()));
+        $approved = new \core_privacy\local\request\approved_contextlist($rater, 'local_forumcare', [$context->id]);
+        privacy\provider::export_user_data($approved);
+        $data = \core_privacy\local\request\writer::with_context($context)->get_data(['Forum care']);
+        $this->assertSame(3, $data->removedposts[0]['yourrating']);
+        $this->assertArrayNotHasKey('message', $data->removedposts[0]);
+
+        // Erased: the rating does not come back with the post.
+        privacy\provider::delete_data_for_user($approved);
+        helper::apply_moderation($reportid, 'undo', (int) $this->teacher->id);
+        $this->assertTrue($DB->record_exists('forum_posts', ['id' => $post->id, 'userid' => $this->student->id]));
+        $this->assertFalse($DB->record_exists('rating', ['itemid' => $post->id, 'component' => 'mod_forum']));
     }
 }

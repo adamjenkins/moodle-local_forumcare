@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" ?>
-<XMLDB PATH="local/forumcare/db" VERSION="20261213" COMMENT="XMLDB file for Moodle local/forumcare"
+<XMLDB PATH="local/forumcare/db" VERSION="20261214" COMMENT="XMLDB file for Moodle local/forumcare"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
     xsi:noNamespaceSchemaLocation="../../../lib/xmldb/xmldb.xsd"
 >
@@ -135,11 +135,12 @@
         <FIELD NAME="messageformat" TYPE="int" LENGTH="2" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
         <FIELD NAME="created" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
         <FIELD NAME="placeholder" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="1 when the post had replies and its forum_posts row stays as the removed placeholder"/>
-        <FIELD NAME="postdata" TYPE="text" NOTNULL="true" SEQUENCE="false" COMMENT="JSON of the forum_posts row as it was"/>
-        <FIELD NAME="discussiondata" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="JSON of the discussion row (and its subscriptions) when the post was the first post"/>
-        <FIELD NAME="ratingsdata" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="JSON of the post's ratings"/>
+        <FIELD NAME="postdata" TYPE="text" NOTNULL="true" SEQUENCE="false" COMMENT="JSON of the forum_posts row as it was (privatereplyto in its own field)"/>
+        <FIELD NAME="discussiondata" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="JSON of the discussion row when the post was the first post (usermodified emptied; subscriptions are in local_forumcare_rmsub)"/>
         <FIELD NAME="tagsdata" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="JSON of the post's tag names"/>
-        <FIELD NAME="hiddendata" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="JSON of the local_forumcare_hidden row when the post was hidden pending review"/>
+        <FIELD NAME="hiddendata" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="JSON of the local_forumcare_hidden row when the post was hidden pending review, without hiddenby"/>
+        <FIELD NAME="hiddenby" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Who hid the post pending review before it was removed (0: automatically, or not hidden)"/>
+        <FIELD NAME="privatereplyto" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="The recipient when the post was a private reply"/>
         <FIELD NAME="reportids" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="JSON list of the reports the removal closed, reopened by a restore"/>
         <FIELD NAME="removedby" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
         <FIELD NAME="timeremoved" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
@@ -152,6 +153,39 @@
         <INDEX NAME="forumid" UNIQUE="false" FIELDS="forumid"/>
         <INDEX NAME="courseid" UNIQUE="false" FIELDS="courseid"/>
         <INDEX NAME="discussionid" UNIQUE="false" FIELDS="discussionid"/>
+        <INDEX NAME="userid" UNIQUE="false" FIELDS="userid"/>
+      </INDEXES>
+    </TABLE>
+    <TABLE NAME="local_forumcare_rmrating" COMMENT="Ratings of a post removed by a moderator, put back if the removal is undone">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="removedid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="userid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="Who gave the rating"/>
+        <FIELD NAME="scaleid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="rating" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="timemodified" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+        <KEY NAME="removedid" TYPE="foreign" FIELDS="removedid" REFTABLE="local_forumcare_removed" REFFIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="userid" UNIQUE="false" FIELDS="userid"/>
+      </INDEXES>
+    </TABLE>
+    <TABLE NAME="local_forumcare_rmsub" COMMENT="Subscriptions to the discussion of a removed first post, put back if the removal is undone">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="removedid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="userid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="The subscriber"/>
+        <FIELD NAME="preference" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+        <KEY NAME="removedid" TYPE="foreign" FIELDS="removedid" REFTABLE="local_forumcare_removed" REFFIELDS="id"/>
+      </KEYS>
+      <INDEXES>
         <INDEX NAME="userid" UNIQUE="false" FIELDS="userid"/>
       </INDEXES>
     </TABLE>
