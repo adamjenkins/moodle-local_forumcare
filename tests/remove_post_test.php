@@ -586,4 +586,84 @@ final class remove_post_test extends \advanced_testcase {
         [$row, $table] = $this->queue_row($suspended, $this->teacher);
         $this->assertStringContainsString('Decision: Suspended in this course', $table->col_actions($row));
     }
+
+    /**
+     * A post hidden pending review still shows the reviewer what it said, in full, not the placeholder.
+     */
+    public function test_hidden_post_content_shown_to_reviewer(): void {
+        $long = '<p>You are all wrong about the reading and I will not explain why, because explaining things to '
+            . 'people like you is a waste of my afternoon. Final words: lemon kettle.</p>';
+        $post = $this->post($this->student, 0, $long);
+        $reportid = $this->report($post, $this->other);
+        helper::apply_moderation($reportid, 'hide', (int) $this->teacher->id);
+
+        [$row, $table] = $this->queue_row($reportid, $this->teacher);
+        $html = $table->col_post($row);
+        $this->assertStringContainsString('You are all wrong about the reading', $html);
+        // The whole post, not only the excerpt.
+        $this->assertStringContainsString('lemon kettle', $html);
+        $this->assertStringNotContainsString(get_string(helper::HIDDEN_PLACEHOLDER_MANUAL_LANGKEY, 'local_forumcare'), $html);
+    }
+
+    /**
+     * A report reopened after its post was removed only closes again: no hiding or suspending the placeholder,
+     * which would write the placeholder over the post when it is restored, or suspend the guest account.
+     */
+    public function test_no_post_actions_on_a_removed_post(): void {
+        global $DB;
+        $post = $this->post($this->student, 0, 'Rude words.');
+        $this->post($this->other, (int) $post->id, 'That was rude.');
+        $earlier = $this->report($post, $this->other);
+        helper::apply_moderation($earlier, 'ok', (int) $this->teacher->id);
+        $later = $this->report($post, $this->teacher);
+        helper::apply_moderation($later, 'remove', (int) $this->teacher->id);
+
+        // The earlier decision can still be undone: that only reopens it.
+        helper::apply_moderation($earlier, 'undo', (int) $this->teacher->id);
+        $this->assertSame('pending', $DB->get_field('local_forumcare_report', 'status', ['id' => $earlier]));
+        [$row, $table] = $this->queue_row($earlier, $this->teacher);
+        $actions = $table->col_actions($row);
+        $this->assertStringNotContainsString('moderate=hide', $actions);
+        $this->assertStringNotContainsString('moderate=suspend', $actions);
+
+        foreach (['hide', 'suspend_course', 'suspend_site', 'remove'] as $action) {
+            try {
+                helper::apply_moderation($earlier, $action, (int) get_admin()->id);
+                $this->fail("$action was applied to a removed post");
+            } catch (\moodle_exception $e) {
+                $this->assertSame('errorpostremoved', $e->errorcode);
+            }
+        }
+        $this->assertFalse($DB->record_exists('local_forumcare_hidden', ['postid' => $post->id]));
+        $this->assertSame(0, (int) $DB->get_field('user', 'suspended', ['id' => $GLOBALS['CFG']->siteguest]));
+
+        // Restoring brings back the real text, and closing the reopened report leaves it there.
+        helper::apply_moderation($later, 'undo', (int) $this->teacher->id);
+        helper::apply_moderation($earlier, 'ok', (int) $this->teacher->id);
+        $this->assertSame('Rude words.', $DB->get_field('forum_posts', 'message', ['id' => $post->id]));
+    }
+
+    /**
+     * Removing is checked against the forum the post is in now, not the one it was reported in.
+     */
+    public function test_remove_checks_the_forum_the_post_is_in_now(): void {
+        global $DB;
+        $post = $this->post($this->student, 0, 'Rude.');
+        $reportid = $this->report($post, $this->other);
+        // The discussion is moved to a forum where teachers may not delete posts.
+        $other = $this->getDataGenerator()->create_module('forum', ['course' => $this->course->id]);
+        $DB->set_field('forum_discussions', 'forum', $other->id, ['id' => $this->discussion->id]);
+        $cm = get_coursemodule_from_instance('forum', $other->id);
+        $roleid = $DB->get_field('role', 'id', ['shortname' => 'editingteacher']);
+        assign_capability('mod/forum:deleteanypost', CAP_PROHIBIT, $roleid, \context_module::instance($cm->id), true);
+        accesslib_clear_all_caches_for_unit_testing();
+
+        try {
+            helper::apply_moderation($reportid, 'remove', (int) $this->teacher->id);
+            $this->fail('The post was removed from a forum where the teacher may not delete posts');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('errorcannotremovepost', $e->errorcode);
+        }
+        $this->assertTrue($DB->record_exists('forum_posts', ['id' => $post->id, 'deleted' => 0]));
+    }
 }

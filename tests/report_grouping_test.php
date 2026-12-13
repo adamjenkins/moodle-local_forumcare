@@ -301,8 +301,10 @@ final class report_grouping_test extends \advanced_testcase {
         $this->assertSame('', $table->col_reportcount($row));
         $actions = $table->col_actions($row);
         $this->assertStringContainsString('moderate=ok', $actions);
-        $this->assertStringNotContainsString('moderate=hide', $actions);
-        $this->assertStringNotContainsString('moderate=suspend', $actions);
+        // A flag offers the actions of a report, on all of its replies; not "frivolous".
+        $this->assertStringContainsString('moderate=hide', $actions);
+        $this->assertStringContainsString('moderate=suspend_course', $actions);
+        $this->assertStringNotContainsString('moderate=frivolous', $actions);
         $this->assertStringContainsString('Automatic: short replies', $table->col_reporter($row));
     }
 

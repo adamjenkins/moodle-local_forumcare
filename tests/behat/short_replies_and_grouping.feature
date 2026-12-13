@@ -51,11 +51,42 @@ Feature: Flag repeated short replies and group the review queue
     And I should see "3 short replies" in the "table.generaltable" "css_element"
     And I should see "I agree" in the ".local-forumcare-flagposts" "css_element"
     And "Mark as OK" "link" should exist in the "table.generaltable" "css_element"
-    And "Hide post" "link" should not exist in the "table.generaltable" "css_element"
+    And "Hide posts" "link" should exist in the "table.generaltable" "css_element"
+    And "Suspend user in this course" "link" should exist in the "table.generaltable" "css_element"
+    And "Remove posts" "link" should exist in the "table.generaltable" "css_element"
     And I set the field "Group by" to "Reporter"
     And I press "Apply filter"
     And I should see "Automatic: short replies" in the "details.local-forumcare-group summary" "css_element"
     And I should see "1 report" in the "details.local-forumcare-group summary" "css_element"
+
+  @javascript
+  Scenario: A flag's short replies are removed together and put back by undoing
+    Given I am on the "Care forum" "forum activity" page logged in as student1
+    When I reply "Week 1" post from "Care forum" forum with:
+      | Subject | Reply 1 |
+      | Message | Yes |
+    And I reply "Week 1" post from "Care forum" forum with:
+      | Subject | Reply 2 |
+      | Message | I agree |
+    And I reply "Week 1" post from "Care forum" forum with:
+      | Subject | Reply 3 |
+      | Message | Sure |
+    And I am on the "C1" "local_forumcare > Review queue" page logged in as teacher1
+    And I click on "Remove posts" "link" in the "table.generaltable" "css_element"
+    And I click on "Remove posts" "button" in the "Remove these posts?" "dialogue"
+    Then I should see "Decision: Removed" in the "table.generaltable" "css_element"
+    And I should see "Removed by a moderator" in the ".local-forumcare-flagposts" "css_element"
+    And I should see "I agree" in the ".local-forumcare-flagposts" "css_element"
+    And I am on the "Care forum" "forum activity" page logged in as student1
+    And I follow "Week 1"
+    And I should not see "I agree"
+    And I am on the "C1" "local_forumcare > Review queue" page logged in as teacher1
+    And I click on "Undo this judgment" "link" in the "table.generaltable" "css_element"
+    And "Remove posts" "link" should exist in the "table.generaltable" "css_element"
+    And I should not see "Removed by a moderator" in the ".local-forumcare-flagposts" "css_element"
+    And I am on the "Care forum" "forum activity" page logged in as student1
+    And I follow "Week 1"
+    And I should see "I agree"
 
   Scenario: Two short replies raise no flag
     Given I am on the "Care forum" "forum activity" page logged in as student1

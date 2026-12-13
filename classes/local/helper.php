@@ -852,11 +852,17 @@ class helper {
         }
         if ($undoremoval) {
             // Reopens every report the removal closed, this one included.
-            if (!removal::restore((int) $report->postid)) {
+            if (!removal::restore((int) $report->postid, $actorid)) {
                 self::reopen_report($report);
             }
             self::trigger_report_actioned($report, $action, $actorid);
             return;
+        }
+
+        // A post forum care has removed (a sibling report reopened since) can only be judged again:
+        // hiding or suspending would act on the placeholder and its guest author.
+        if (removal::is_removed((int) $report->postid) && !in_array($action, ['ok', 'frivolous', 'undo'], true)) {
+            throw new \moodle_exception('errorpostremoved', 'local_forumcare');
         }
 
         // Core may have deleted the post since it was reported: only closing the report is left then.
@@ -992,13 +998,18 @@ class helper {
     }
 
     /** @var string[] The moderation actions a short-replies flag accepts. */
-    const FLAG_MODERATION_ACTIONS = ['ok', 'undo'];
+    const FLAG_MODERATION_ACTIONS = ['ok', 'hide', 'remove', 'suspend_course', 'suspend_site', 'undo'];
 
     /**
-     * Moderate a short-replies flag: "Mark as OK" closes it, "Undo review" reopens it.
+     * Moderate a short-replies flag. The actions work on all of the flag's posts and on its student.
      *
-     * A flag is about a pattern, not one post, so it never hides a post, suspends anyone
-     * or touches the other reports against its first post.
+     * - "Mark as OK" closes the flag and shows again the posts it hid that no other report holds hidden.
+     * - "Hide posts" hides the posts pending review; the flag stays open.
+     * - "Remove posts" removes every post on the flag (see removal) and closes it.
+     * - "Suspend" suspends the student, in the course or site-wide, and closes the flag.
+     * - "Undo this judgment" reopens the flag, putting back the posts it removed.
+     *
+     * It never touches the other reports against the flag's posts, apart from those a removal closes.
      *
      * @param \stdClass $report The flag (local_forumcare_report row of type shortreplies::TYPE).
      * @param string $action
@@ -1011,20 +1022,118 @@ class helper {
         if (!in_array($action, self::FLAG_MODERATION_ACTIONS, true)) {
             throw new \moodle_exception('errorinvalidflagaction', 'local_forumcare');
         }
-        if ($action === 'ok') {
-            $report->status = 'reviewed';
-            $report->outcome = 'ok';
-            $report->reviewedby = $actorid;
-            $report->timereviewed = time();
-        } else {
-            $report->status = 'pending';
-            $report->outcome = null;
-            $report->reviewedby = null;
-            $report->timereviewed = null;
+        if ($report->outcome === 'removed' && $action !== 'undo') {
+            throw new \moodle_exception('errorpostremoved', 'local_forumcare');
         }
-        $DB->update_record('local_forumcare_report', $report);
+        $posts = shortreplies::get_flag_posts([(int) $report->id])[(int) $report->id];
+        // The posts still in the forum as the student's.
+        $live = array_filter($posts, fn($post) => !$post->removed && !$post->deleted);
+
+        switch ($action) {
+            case 'ok':
+                foreach ($live as $post) {
+                    $otherreports = $DB->record_exists('local_forumcare_report', [
+                        'postid' => $post->id,
+                        'status' => 'pending',
+                        'type' => shortreplies::TYPE_POST,
+                    ]);
+                    if ($post->hidden && !$otherreports) {
+                        self::unhide_post($post->id);
+                    }
+                }
+                self::close_report($report, 'ok', $actorid);
+                break;
+
+            case 'hide':
+                foreach ($live as $post) {
+                    self::hide_post($post->id, $actorid, false);
+                }
+                break;
+
+            case 'remove':
+                foreach ($live as $post) {
+                    if (!self::can_remove_post_in_forum($post->forumid, $actorid)) {
+                        throw new \moodle_exception('errorcannotremovepost', 'local_forumcare');
+                    }
+                }
+                // Closed first: a pending flag would drop each post as core deletes it.
+                self::close_report($report, 'removed', $actorid);
+                foreach ($live as $post) {
+                    try {
+                        removal::remove_post($post->id, $actorid);
+                    } catch (\moodle_exception $e) {
+                        // Removed by someone else meanwhile: nothing left to do for this one.
+                        if ($e->errorcode !== 'errorpostremoved') {
+                            throw $e;
+                        }
+                    }
+                }
+                break;
+
+            case 'suspend_course':
+            case 'suspend_site':
+                $userid = shortreplies::get_flag_userid($report);
+                if (!$userid || self::is_protected_from_suspension($userid, (int) $report->courseid)) {
+                    throw new \moodle_exception('errorcannotsuspendprivileged', 'local_forumcare');
+                }
+                if ($action === 'suspend_site') {
+                    if (self::is_protected_from_sitewide_suspension($userid)) {
+                        throw new \moodle_exception('errorcannotsuspendsitewideprivileged', 'local_forumcare');
+                    }
+                    self::suspend_sitewide($userid, $actorid, false);
+                    self::close_report($report, 'suspendedsite', $actorid);
+                } else {
+                    self::suspend_course($userid, (int) $report->courseid, $actorid, false);
+                    self::close_report($report, 'suspendedcourse', $actorid);
+                }
+                break;
+
+            case 'undo':
+                if ($report->outcome === 'removed') {
+                    $removed = array_filter($posts, fn($post) => $post->removed);
+                    foreach ($removed as $post) {
+                        if (!self::can_remove_post_in_forum($post->forumid, $actorid)) {
+                            throw new \moodle_exception('errorcannotremovepost', 'local_forumcare');
+                        }
+                    }
+                    $failed = false;
+                    foreach ($removed as $post) {
+                        try {
+                            removal::restore($post->id, $actorid);
+                        } catch (\moodle_exception $e) {
+                            if ($e->errorcode !== 'errorcannotrestorepost') {
+                                throw $e;
+                            }
+                            $failed = true;
+                        }
+                    }
+                    if ($failed) {
+                        // The flag stays closed while a post it removed cannot go back, so the undo can be tried again.
+                        throw new \moodle_exception('errorcannotrestorepost', 'local_forumcare');
+                    }
+                }
+                self::reopen_report($report);
+                break;
+        }
 
         self::trigger_report_actioned($report, $action, $actorid);
+    }
+
+    /**
+     * Close a report with a decision.
+     *
+     * @param \stdClass $report
+     * @param string $outcome
+     * @param int $actorid
+     * @return void
+     */
+    protected static function close_report(\stdClass $report, string $outcome, int $actorid): void {
+        global $DB;
+        $report->status = 'reviewed';
+        $report->outcome = $outcome;
+        $report->reviewedby = $actorid;
+        $report->timereviewed = time();
+        $DB->update_record('local_forumcare_report', $report);
     }
 
     /**

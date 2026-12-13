@@ -57,7 +57,7 @@ class removal {
     }
 
     /**
-     * Remove a post: keep its copy here, then delete it or leave the placeholder.
+     * Remove a reported post: keep its copy here, then delete it or leave the placeholder.
      *
      * Every pending report on the post, and the one acted on, is closed as "removed".
      *
@@ -67,14 +67,31 @@ class removal {
      * @throws \moodle_exception errorpostremoved when the post is already removed or gone
      */
     public static function remove(\stdClass $report, int $actorid): void {
+        self::remove_post((int) $report->postid, $actorid, (int) $report->id);
+    }
+
+    /**
+     * Remove a post: keep its copy here, then delete it or leave the placeholder.
+     *
+     * Every pending report on the post, and the given one, is closed as "removed". The
+     * moderator needs mod/forum:deleteanypost in the forum the post is in now.
+     *
+     * @param int $postid
+     * @param int $actorid
+     * @param int $reportid The report acted on, if any.
+     * @return void
+     * @throws \moodle_exception errorpostremoved when the post is already removed or gone,
+     *     errorcannotremovepost when the moderator may not delete posts in its forum
+     */
+    public static function remove_post(int $postid, int $actorid, int $reportid = 0): void {
         global $CFG, $DB;
         require_once($CFG->dirroot . '/mod/forum/lib.php');
         require_once($CFG->dirroot . '/rating/lib.php');
         require_once($CFG->libdir . '/completionlib.php');
 
-        $lock = self::get_lock((int) $report->postid);
+        $lock = self::get_lock($postid);
         try {
-            $post = $DB->get_record('forum_posts', ['id' => $report->postid]);
+            $post = $DB->get_record('forum_posts', ['id' => $postid]);
             if (!$post || self::is_removed((int) $post->id)) {
                 throw new \moodle_exception('errorpostremoved', 'local_forumcare');
             }
@@ -83,10 +100,13 @@ class removal {
             $course = get_course($discussion->course);
             $cm = get_coursemodule_from_instance('forum', $forum->id, $course->id, false, MUST_EXIST);
             $context = \context_module::instance($cm->id);
+            if (!has_capability('mod/forum:deleteanypost', $context, $actorid)) {
+                throw new \moodle_exception('errorcannotremovepost', 'local_forumcare');
+            }
 
             $transaction = $DB->start_delegated_transaction();
             try {
-                self::remove_in_transaction($report, $post, $discussion, $forum, $course, $cm, $context, $actorid);
+                self::remove_in_transaction($reportid, $post, $discussion, $forum, $course, $cm, $context, $actorid);
                 $transaction->allow_commit();
             } catch (\Throwable $e) {
                 $transaction->rollback($e);
@@ -101,7 +121,7 @@ class removal {
     /**
      * The database part of remove(), run inside its transaction.
      *
-     * @param \stdClass $report
+     * @param int $reportid The report acted on, or 0.
      * @param \stdClass $post
      * @param \stdClass $discussion
      * @param \stdClass $forum
@@ -112,7 +132,7 @@ class removal {
      * @return void
      */
     protected static function remove_in_transaction(
-        \stdClass $report,
+        int $reportid,
         \stdClass $post,
         \stdClass $discussion,
         \stdClass $forum,
@@ -132,7 +152,7 @@ class removal {
         $reports = $DB->get_records_select(
             'local_forumcare_report',
             'postid = :postid AND type = :type AND (status = :pending OR id = :reportid)',
-            ['postid' => $post->id, 'type' => shortreplies::TYPE_POST, 'pending' => 'pending', 'reportid' => $report->id]
+            ['postid' => $post->id, 'type' => shortreplies::TYPE_POST, 'pending' => 'pending', 'reportid' => $reportid]
         );
         foreach ($reports as $row) {
             $row->status = 'reviewed';
@@ -270,10 +290,13 @@ class removal {
      * Restoring a post that is not removed (undone already) does nothing.
      *
      * @param int $postid
+     * @param int|null $actorid The moderator restoring it, who needs mod/forum:deleteanypost in its forum;
+     *     null when the plugin itself restores (uninstalling).
      * @return bool Whether a post was restored.
-     * @throws \moodle_exception errorcannotrestorepost when its forum or discussion is gone
+     * @throws \moodle_exception errorcannotrestorepost when its forum or discussion is gone,
+     *     errorcannotremovepost when the moderator may not delete posts in its forum
      */
-    public static function restore(int $postid): bool {
+    public static function restore(int $postid, ?int $actorid = null): bool {
         global $CFG, $DB;
         require_once($CFG->dirroot . '/mod/forum/lib.php');
         require_once($CFG->libdir . '/completionlib.php');
@@ -290,6 +313,9 @@ class removal {
                 throw new \moodle_exception('errorcannotrestorepost', 'local_forumcare');
             }
             $context = \context_module::instance($cm->id);
+            if ($actorid !== null && !has_capability('mod/forum:deleteanypost', $context, $actorid)) {
+                throw new \moodle_exception('errorcannotremovepost', 'local_forumcare');
+            }
             $post = (object) json_decode($removed->postdata, true);
             $discussiondata = $removed->discussiondata ? json_decode($removed->discussiondata, true) : null;
 
@@ -487,13 +513,13 @@ class removal {
      *
      * @param int $postid
      * @return \core\lock\lock
-     * @throws \moodle_exception locktimeout
+     * @throws \moodle_exception errorremovallocked
      */
     protected static function get_lock(int $postid): \core\lock\lock {
         $factory = \core\lock\lock_config::get_lock_factory('local_forumcare_removal');
         $lock = $factory->get_lock('post' . $postid, 10);
         if (!$lock) {
-            throw new \moodle_exception('locktimeout');
+            throw new \moodle_exception('errorremovallocked', 'local_forumcare');
         }
         return $lock;
     }

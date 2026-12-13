@@ -407,10 +407,14 @@ class shortreplies {
     }
 
     /**
-     * The posts listed on a set of flags.
+     * The posts of each flag, oldest first.
+     *
+     * Each has id, discussion, forumid, created, deleted and message (the original text when the post
+     * is hidden pending review or removed by a moderator), with hidden and removed flags, and userid
+     * (the author, also of a removed post).
      *
      * @param int[] $flagids
-     * @return array flag id => list of post rows (id, discussion, subject, message, created, deleted), oldest first.
+     * @return array flag id => list of post records
      */
     public static function get_flag_posts(array $flagids): array {
         global $DB;
@@ -420,17 +424,59 @@ class shortreplies {
         }
         [$insql, $params] = $DB->get_in_or_equal($flagids, SQL_PARAMS_NAMED);
         $rows = $DB->get_records_sql(
-            "SELECT fp.id AS fpid, fp.reportid, p.id, p.discussion, p.subject, p.message, p.created, p.deleted
+            "SELECT fp.id AS fpid, fp.reportid, fp.postid AS id, p.discussion, d.forum, p.message, p.created, p.deleted,
+                    p.userid, h.id AS hiddenid, h.originalmessage, rm.id AS removedid, rm.discussionid AS removeddiscussion,
+                    rm.forumid AS removedforum, rm.message AS removedmessage, rm.created AS removedcreated,
+                    rm.userid AS removeduserid
                FROM {local_forumcare_flagpost} fp
-               JOIN {forum_posts} p ON p.id = fp.postid
-              WHERE fp.reportid $insql
-           ORDER BY p.created, p.id",
+          LEFT JOIN {forum_posts} p ON p.id = fp.postid
+          LEFT JOIN {forum_discussions} d ON d.id = p.discussion
+          LEFT JOIN {local_forumcare_hidden} h ON h.postid = fp.postid
+          LEFT JOIN {" . removal::TABLE . "} rm ON rm.postid = fp.postid
+              WHERE fp.reportid $insql AND (p.id IS NOT NULL OR rm.id IS NOT NULL)
+           ORDER BY COALESCE(rm.created, p.created), fp.postid",
             $params
         );
         foreach ($rows as $row) {
-            $result[(int) $row->reportid][] = $row;
+            $post = (object) [
+                'id' => (int) $row->id,
+                'removed' => !empty($row->removedid),
+                'hidden' => !empty($row->hiddenid),
+            ];
+            if ($post->removed) {
+                $post->discussion = (int) $row->removeddiscussion;
+                $post->forumid = (int) $row->removedforum;
+                $post->message = (string) $row->removedmessage;
+                $post->created = (int) $row->removedcreated;
+                $post->userid = (int) $row->removeduserid;
+                $post->deleted = 0;
+            } else {
+                $post->discussion = (int) $row->discussion;
+                $post->forumid = (int) $row->forum;
+                $post->message = $post->hidden ? (string) $row->originalmessage : (string) $row->message;
+                $post->created = (int) $row->created;
+                $post->userid = (int) $row->userid;
+                $post->deleted = (int) $row->deleted;
+            }
+            $result[(int) $row->reportid][] = $post;
         }
         return $result;
+    }
+
+    /**
+     * The student a flag is about.
+     *
+     * @param \stdClass $flag The flag (local_forumcare_report row).
+     * @return int
+     */
+    public static function get_flag_userid(\stdClass $flag): int {
+        $posts = self::get_flag_posts([(int) $flag->id])[(int) $flag->id];
+        foreach ($posts as $post) {
+            if ($post->removed || !$post->deleted) {
+                return $post->userid;
+            }
+        }
+        return 0;
     }
 
     /**
@@ -442,7 +488,8 @@ class shortreplies {
         global $DB;
         $DB->delete_records_select(
             'local_forumcare_flagpost',
-            'reportid NOT IN (SELECT id FROM {local_forumcare_report}) OR postid NOT IN (SELECT id FROM {forum_posts})'
+            'reportid NOT IN (SELECT id FROM {local_forumcare_report})
+             OR (postid NOT IN (SELECT id FROM {forum_posts}) AND postid NOT IN (SELECT postid FROM {' . removal::TABLE . '}))'
         );
         // A flag whose posts are all gone has nothing left to show.
         $DB->delete_records_select(

@@ -20,9 +20,11 @@ Repeated short replies detection, and grouping in the review queue.
   answer, or deleted, it leaves a pending flag (which goes if too few replies
   remain). Only replies count (not a discussion's first post), and teachers
   and others who review reports are never flagged. Flags appear in the review
-  queue only: nobody is notified and students never see them. A flag can be
-  marked OK or reopened; it never hides a post, suspends anyone or counts
-  towards those thresholds.
+  queue only: nobody is notified and students never see them. A flag has the
+  same actions as a report, applied to all of its replies and to its
+  student: Mark as OK, Hide posts, Remove posts, and Suspend in this course
+  or site-wide ("Mark as frivolous" does not apply). Flags never count
+  towards the automatic hide and suspend thresholds.
 - **Settings.** The five settings (on/off, word limit, character limit,
   number of replies, time window) are site-wide defaults in Site
   administration. Teachers can override them for their course on the new
@@ -36,6 +38,11 @@ Repeated short replies detection, and grouping in the review queue.
   Short-reply flags are grouped under "Automatic: short replies" and
   AutoReport's reports under "Automatic: AutoReport". Each moderator's last
   choice is remembered.
+- **Hidden posts can be reviewed.** The review queue shows what a post
+  hidden pending review said, with the whole post behind "Show the whole
+  post", instead of the placeholder the forum shows. A flag's replies are
+  marked "Hidden pending review" or "Removed by a moderator" and still show
+  their text.
 - **Remove post ("Removed by a moderator").** A new moderator action,
   one step up from hiding, takes a reported post out of the forum after
   confirmation (it also needs `mod/forum:deleteanypost`). A post nobody

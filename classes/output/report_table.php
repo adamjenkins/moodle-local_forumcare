@@ -309,13 +309,16 @@ class report_table extends \table_sql {
         $fields = 'r.id, r.postid, r.discussionid, r.forumid, r.courseid, r.reporterid, r.reasonid, r.comment,
                    r.status, r.outcome, r.timecreated, r.type, ' . self::REPORTEE_SQL . ' AS reporteeid,
                    p.subject, p.message, p.deleted AS postdeleted, rm.id AS removedid, rm.subject AS removedsubject,
-                   rm.message AS removedmessage, f.name AS forumname, rs.name AS reasonname,
+                   rm.message AS removedmessage, rm.messageformat AS removedformat,
+                   h.originalmessage AS hiddenmessage, h.originalmessageformat AS hiddenformat,
+                   f.name AS forumname, rs.name AS reasonname,
                    ' . $reporterfields . ', ' . $reporteefields . ',
                    (SELECT COUNT(*) FROM {local_forumcare_report} r2
                      WHERE r2.postid = r.postid AND r2.status = \'pending\' AND r2.type = \'post\') AS reportcount';
         $from = '{local_forumcare_report} r
             LEFT JOIN {forum_posts} p ON p.id = r.postid
             LEFT JOIN {local_forumcare_removed} rm ON rm.postid = r.postid
+            LEFT JOIN {local_forumcare_hidden} h ON h.postid = r.postid
                  JOIN {forum} f ON f.id = r.forumid
             LEFT JOIN {local_forumcare_reason} rs ON rs.id = r.reasonid
             LEFT JOIN {user} reporter ON reporter.id = r.reporterid
@@ -391,30 +394,63 @@ class report_table extends \table_sql {
         }
         if (!empty($row->removedid)) {
             // Removed by a moderator: the moderator still sees what was removed, kept by forum care.
-            $text = html_entity_decode(
-                shorten_text(strip_tags((string) $row->removedmessage), 100),
-                ENT_QUOTES | ENT_HTML5,
-                'UTF-8'
-            );
             return \html_writer::span(get_string('postremovedsubject', 'local_forumcare'), 'badge bg-secondary')
                 . '<br>' . format_string((string) $row->removedsubject)
-                . '<br><small class="text-muted">' . s($text) . '</small>';
+                . $this->content_html((string) $row->removedmessage, (int) $row->removedformat, $row, false);
         }
         if (($row->outcome ?? null) === 'removed' || self::post_is_gone($row)) {
             // Deleted outright: nothing of it is shown or linked.
             return \html_writer::span(get_string('postremovedsubject', 'local_forumcare'), 'text-muted');
         }
-        if ($row->postdeleted) {
-            $text = get_string('outcome:deleted', 'local_forumcare');
-        } else {
-            // Shorten while still HTML, then decode entities (&nbsp;, &amp;) so s() does not show them literally.
-            $text = html_entity_decode(shorten_text(strip_tags($row->message), 100), ENT_QUOTES | ENT_HTML5, 'UTF-8');
-        }
 
         $posturl = new \moodle_url('/mod/forum/discuss.php', ['d' => $row->discussionid], 'p' . $row->postid);
         $subject = \html_writer::link($posturl, format_string($row->subject));
 
-        return $subject . '<br><small class="text-muted">' . s($text) . '</small>';
+        if ($row->postdeleted) {
+            return $subject . '<br><small class="text-muted">' . s(get_string('outcome:deleted', 'local_forumcare'))
+                . '</small>';
+        }
+        if (($row->hiddenmessage ?? null) !== null) {
+            // Hidden pending review: the forum shows the placeholder, so the reviewer reads the original here.
+            return \html_writer::span(get_string('posthiddenbadge', 'local_forumcare'), 'badge bg-warning text-dark')
+                . '<br>' . $subject
+                . $this->content_html((string) $row->hiddenmessage, (int) $row->hiddenformat, $row, true);
+        }
+        return $subject . $this->content_html((string) $row->message, (int) FORMAT_HTML, $row, true, false);
+    }
+
+    /**
+     * A post's text for the reviewer: a short excerpt, and the whole post behind "Show the whole post".
+     *
+     * @param string $message The post's text as stored.
+     * @param int $format Its format.
+     * @param \stdClass $row The report row.
+     * @param bool $forumfiles Whether its embedded files are still in the forum's file area.
+     * @param bool $full Whether to offer the whole post (not needed where the forum shows it).
+     * @return string
+     */
+    protected function content_html(string $message, int $format, \stdClass $row, bool $forumfiles, bool $full = true): string {
+        // Shorten while still HTML, then decode entities (&nbsp;, &amp;) so s() does not show them literally.
+        $excerpt = html_entity_decode(shorten_text(strip_tags($message), 100), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $html = '<br><small class="text-muted">' . s($excerpt) . '</small>';
+        if (!$full) {
+            return $html;
+        }
+        $cmid = $this->get_forum_cmid((int) $row->forumid, (int) $row->courseid);
+        $context = $cmid ? \context_module::instance($cmid) : \context_course::instance((int) $row->courseid);
+        if ($forumfiles && $cmid) {
+            $message = file_rewrite_pluginfile_urls($message, 'pluginfile.php', $context->id, 'mod_forum', 'post', $row->postid);
+        } else {
+            // Files kept by forum care are not served: drop references to them.
+            $message = preg_replace('/<img[^>]*@@PLUGINFILE@@[^>]*>/i', '', $message);
+        }
+        $text = format_text($message, $format, ['context' => $context]);
+        return \html_writer::tag(
+            'details',
+            \html_writer::tag('summary', get_string('showwholepost', 'local_forumcare'), ['class' => 'small'])
+                . \html_writer::div($text, 'border rounded p-2 mt-1 local-forumcare-fullpost'),
+            ['class' => 'mt-1']
+        );
     }
 
     /**
@@ -424,24 +460,60 @@ class report_table extends \table_sql {
      * @return string
      */
     protected function flag_posts_html(\stdClass $row): string {
-        $flagid = (int) $row->id;
-        $posts = $this->flagposts[$flagid] ?? \local_forumcare\local\shortreplies::get_flag_posts([$flagid])[$flagid];
         $items = [];
-        foreach ($posts as $post) {
-            $url = new \moodle_url('/mod/forum/discuss.php', ['d' => $post->discussion], 'p' . $post->id);
+        foreach ($this->flag_posts($row) as $post) {
+            $badge = '';
+            if ($post->removed) {
+                $badge = \html_writer::span(get_string('postremovedsubject', 'local_forumcare'), 'badge bg-secondary') . ' ';
+            } else if ($post->hidden) {
+                $badge = \html_writer::span(get_string('posthiddenbadge', 'local_forumcare'), 'badge bg-warning text-dark') . ' ';
+            }
             if ($post->deleted) {
                 $text = get_string('outcome:deleted', 'local_forumcare');
             } else {
-                $text = \local_forumcare\local\shortreplies::plain_text((string) $post->message);
+                $text = \local_forumcare\local\shortreplies::plain_text($post->message);
                 $text = $text === '' ? get_string('flagpostempty', 'local_forumcare') : shorten_text($text, 60);
             }
             $time = userdate($post->created, get_string('strftimedatetimeshort', 'core_langconfig'));
-            $items[] = \html_writer::tag(
-                'li',
-                \html_writer::link($url, s($text)) . ' <small class="text-muted">' . s($time) . '</small>'
-            );
+            // A removed post is no longer in the forum: nothing to link to.
+            $label = $post->removed
+                ? s($text)
+                : \html_writer::link(
+                    new \moodle_url('/mod/forum/discuss.php', ['d' => $post->discussion], 'p' . $post->id),
+                    s($text)
+                );
+            $items[] = \html_writer::tag('li', $badge . $label . ' <small class="text-muted">' . s($time) . '</small>');
         }
         return \html_writer::tag('ul', implode('', $items), ['class' => 'list-unstyled mb-0 local-forumcare-flagposts']);
+    }
+
+    /**
+     * The posts of a short-replies flag row.
+     *
+     * @param \stdClass $row
+     * @return \stdClass[]
+     */
+    protected function flag_posts(\stdClass $row): array {
+        $flagid = (int) $row->id;
+        if (!isset($this->flagposts[$flagid])) {
+            $this->flagposts[$flagid] = \local_forumcare\local\shortreplies::get_flag_posts([$flagid])[$flagid];
+        }
+        return $this->flagposts[$flagid];
+    }
+
+    /**
+     * Whether the current user may remove every one of the given posts.
+     *
+     * @param \stdClass[] $posts Posts from shortreplies::get_flag_posts().
+     * @return bool
+     */
+    protected function can_remove_all(array $posts): bool {
+        foreach ($posts as $post) {
+            if (!$this->can_remove_in_forum($post->forumid)) {
+                return false;
+            }
+        }
+        return (bool) $posts;
     }
 
     /**
@@ -546,8 +618,7 @@ class report_table extends \table_sql {
      */
     public function col_reason(\stdClass $row): string {
         if (($row->type ?? '') === \local_forumcare\local\shortreplies::TYPE) {
-            $flagid = (int) $row->id;
-            $posts = $this->flagposts[$flagid] ?? \local_forumcare\local\shortreplies::get_flag_posts([$flagid])[$flagid];
+            $posts = $this->flag_posts($row);
             $format = get_string('strftimedatetimeshort', 'core_langconfig');
             $first = reset($posts);
             $last = end($posts);
@@ -625,13 +696,12 @@ class report_table extends \table_sql {
         }
 
         if (($row->type ?? '') === \local_forumcare\local\shortreplies::TYPE) {
-            // A flag is about a habit, not one post: it is only closed or reopened.
-            return $this->action_button($row, 'ok', 'action:markok');
+            return $this->flag_actions_html($row);
         }
 
         $actions = ['ok' => 'action:markok'];
-        if (self::post_is_gone($row)) {
-            // The post no longer exists: the report can only be closed.
+        if (self::post_is_gone($row) || !empty($row->removedid)) {
+            // The post no longer exists, or forum care has removed it: the report can only be closed.
             $actions['frivolous'] = 'action:markfrivolous';
             return implode(' ', array_map(fn($a) => $this->action_button($row, $a, $actions[$a]), array_keys($actions)));
         }
@@ -663,6 +733,38 @@ class report_table extends \table_sql {
     }
 
     /**
+     * The actions on a pending short-replies flag: they work on all of its posts and on its student.
+     *
+     * @param \stdClass $row
+     * @return string
+     */
+    protected function flag_actions_html(\stdClass $row): string {
+        $live = array_filter($this->flag_posts($row), fn($post) => !$post->removed && !$post->deleted);
+        $actions = ['ok' => 'action:markok'];
+        if (array_filter($live, fn($post) => !$post->hidden)) {
+            $actions['hide'] = 'action:hideposts';
+        }
+        if ($this->can_remove_all($live)) {
+            $actions['remove'] = 'action:removeposts';
+        }
+        $userid = (int) $row->reporteeid;
+        if ($userid && !\local_forumcare\local\helper::is_protected_from_suspension($userid, (int) $row->courseid)) {
+            $actions['suspend_course'] = 'action:suspendcourse';
+            if (
+                $this->cansuspendsitewide
+                    && !\local_forumcare\local\helper::is_protected_from_sitewide_suspension($userid)
+            ) {
+                $actions['suspend_site'] = 'action:suspendsite';
+            }
+        }
+        $buttons = [];
+        foreach ($actions as $action => $langkey) {
+            $buttons[] = $this->action_button($row, $action, $langkey);
+        }
+        return implode(' ', $buttons);
+    }
+
+    /**
      * A reviewed report's decision, with the one button that undoes it.
      *
      * Undoing a removal restores the post, so it is offered only to moderators who may
@@ -680,7 +782,13 @@ class report_table extends \table_sql {
             get_string('decision', 'local_forumcare', $decision),
             'fw-bold mb-1 local-forumcare-decision'
         );
-        if ($outcome === 'removed' && (empty($row->removedid) || !$this->can_remove_in_forum((int) $row->forumid))) {
+        if ($outcome === 'removed' && ($row->type ?? '') === \local_forumcare\local\shortreplies::TYPE) {
+            // Undoing puts the flag's removed posts back.
+            $removed = array_filter($this->flag_posts($row), fn($post) => $post->removed);
+            if ($removed && !$this->can_remove_all($removed)) {
+                return $html;
+            }
+        } else if ($outcome === 'removed' && (empty($row->removedid) || !$this->can_remove_in_forum((int) $row->forumid))) {
             return $html;
         }
         return $html . $this->action_button($row, 'undo', 'action:undo');
@@ -732,12 +840,13 @@ class report_table extends \table_sql {
         if ($action === 'remove') {
             global $OUTPUT;
             // The dialogue body is HTML: a lang string only, no user data.
+            $flag = ($row->type ?? '') === \local_forumcare\local\shortreplies::TYPE;
             $confirm = new \confirm_action(
-                get_string('removepostconfirm', 'local_forumcare'),
+                get_string($flag ? 'removepostsconfirm' : 'removepostconfirm', 'local_forumcare'),
                 null,
-                get_string('action:removepost', 'local_forumcare'),
+                get_string($flag ? 'action:removeposts' : 'action:removepost', 'local_forumcare'),
                 null,
-                get_string('removeposttitle', 'local_forumcare'),
+                get_string($flag ? 'removepoststitle' : 'removeposttitle', 'local_forumcare'),
                 'delete'
             );
             return $OUTPUT->action_link($url, get_string($langkey, 'local_forumcare'), $confirm, $attributes);

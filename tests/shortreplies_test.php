@@ -580,17 +580,16 @@ final class shortreplies_test extends \advanced_testcase {
     }
 
     /**
-     * "Mark as OK" closes only the flag; other actions are refused; "Undo review" reopens it.
+     * A flag with three short replies and an ordinary report on its first post.
+     *
+     * @return array [flag id, ordinary report id, the flag's post ids]
      */
-    public function test_flag_moderation(): void {
+    private function flag_and_report(): array {
         global $DB;
-        $admin = get_admin();
         $this->reply_and_check('Yes', 300);
         $this->reply_and_check('OK', 200);
         $flagid = $this->reply_and_check('Sure', 100);
         $flag = $DB->get_record('local_forumcare_report', ['id' => $flagid]);
-
-        // An ordinary report on the same first post stays open.
         $reason = $this->getDataGenerator()->get_plugin_generator('local_forumcare')->create_reason(['name' => 'Rude']);
         $reporter = $this->getDataGenerator()->create_and_enrol($this->course, 'student');
         $reportid = $DB->insert_record('local_forumcare_report', (object) [
@@ -598,16 +597,24 @@ final class shortreplies_test extends \advanced_testcase {
             'courseid' => $flag->courseid, 'reporterid' => $reporter->id, 'reasonid' => $reason->id,
             'status' => 'pending', 'timecreated' => time(),
         ]);
+        $postids = array_map(fn($post) => $post->id, shortreplies::get_flag_posts([$flagid])[$flagid]);
+        return [$flagid, $reportid, $postids];
+    }
 
-        foreach (['hide', 'suspend_course', 'suspend_site', 'frivolous'] as $action) {
-            try {
-                helper::apply_moderation($flagid, $action, (int) $admin->id);
-                $this->fail("$action was accepted on a flag");
-            } catch (\moodle_exception $e) {
-                $this->assertSame('errorinvalidflagaction', $e->errorcode);
-            }
+    /**
+     * "Mark as OK" closes only the flag; "Undo this judgment" reopens it; "frivolous" is not for flags.
+     */
+    public function test_flag_moderation(): void {
+        global $DB;
+        $admin = get_admin();
+        [$flagid, $reportid] = $this->flag_and_report();
+
+        try {
+            helper::apply_moderation($flagid, 'frivolous', (int) $admin->id);
+            $this->fail('frivolous was accepted on a flag');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('errorinvalidflagaction', $e->errorcode);
         }
-        $this->assertFalse($DB->record_exists('local_forumcare_hidden', ['postid' => $flag->postid]));
 
         helper::apply_moderation($flagid, 'ok', (int) $admin->id);
         $this->assertSame('reviewed', $DB->get_field('local_forumcare_report', 'status', ['id' => $flagid]));
@@ -619,6 +626,147 @@ final class shortreplies_test extends \advanced_testcase {
         // Marking the ordinary report OK leaves the flag alone.
         helper::apply_moderation($reportid, 'ok', (int) $admin->id);
         $this->assertSame('pending', $DB->get_field('local_forumcare_report', 'status', ['id' => $flagid]));
+    }
+
+    /**
+     * "Hide posts" hides every post on the flag and leaves it open; "Mark as OK" shows them again,
+     * except one another open report still holds hidden.
+     */
+    public function test_flag_hide_posts(): void {
+        global $DB;
+        $admin = get_admin();
+        [$flagid, $reportid, $postids] = $this->flag_and_report();
+
+        helper::apply_moderation($flagid, 'hide', (int) $admin->id);
+        foreach ($postids as $postid) {
+            $this->assertTrue($DB->record_exists('local_forumcare_hidden', ['postid' => $postid]));
+        }
+        $this->assertSame('pending', $DB->get_field('local_forumcare_report', 'status', ['id' => $flagid]));
+        // The reviewer still reads what the posts said.
+        $posts = shortreplies::get_flag_posts([$flagid])[$flagid];
+        $this->assertSame(['Yes', 'OK', 'Sure'], array_map(fn($post) => $post->message, $posts));
+        $this->assertTrue($posts[0]->hidden);
+
+        helper::apply_moderation($flagid, 'ok', (int) $admin->id);
+        $anchor = $DB->get_field('local_forumcare_report', 'postid', ['id' => $reportid]);
+        foreach ($postids as $postid) {
+            $this->assertSame(
+                $postid == $anchor,
+                $DB->record_exists('local_forumcare_hidden', ['postid' => $postid]),
+                "post $postid"
+            );
+        }
+    }
+
+    /**
+     * "Remove posts" removes every post on the flag and closes it, keeping the posts listed;
+     * undoing puts them all back and reopens the flag.
+     */
+    public function test_flag_remove_posts_and_undo(): void {
+        global $CFG, $DB;
+        require_once($CFG->dirroot . '/mod/forum/lib.php');
+        $admin = get_admin();
+        [$flagid, $reportid, $postids] = $this->flag_and_report();
+        $this->assertEquals(3, forum_count_user_posts($this->forum->id, $this->student->id)->postcount);
+
+        helper::apply_moderation($flagid, 'remove', (int) $admin->id);
+        $this->assertSame('removed', $DB->get_field('local_forumcare_report', 'outcome', ['id' => $flagid]));
+        foreach ($postids as $postid) {
+            $this->assertTrue(\local_forumcare\local\removal::is_removed($postid));
+            $this->assertFalse($DB->record_exists('forum_posts', ['id' => $postid]));
+        }
+        $this->assertEquals(0, forum_count_user_posts($this->forum->id, $this->student->id)->postcount);
+        // The ordinary report on one of them is closed with it.
+        $this->assertSame('removed', $DB->get_field('local_forumcare_report', 'outcome', ['id' => $reportid]));
+        // The flag still lists its posts, from forum care's copies, and survives an orphan sweep.
+        shortreplies::sweep_orphans();
+        $posts = shortreplies::get_flag_posts([$flagid])[$flagid];
+        $this->assertSame(['Yes', 'OK', 'Sure'], array_map(fn($post) => $post->message, $posts));
+        $this->assertTrue($posts[0]->removed);
+        $this->assertEquals($this->student->id, $posts[0]->userid);
+
+        // Other actions wait for the undo.
+        try {
+            helper::apply_moderation($flagid, 'ok', (int) $admin->id);
+            $this->fail('A flag whose posts were removed was marked OK');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('errorpostremoved', $e->errorcode);
+        }
+
+        helper::apply_moderation($flagid, 'undo', (int) $admin->id);
+        $this->assertSame('pending', $DB->get_field('local_forumcare_report', 'status', ['id' => $flagid]));
+        foreach ($postids as $postid) {
+            $this->assertFalse(\local_forumcare\local\removal::is_removed($postid));
+            $this->assertEquals($this->student->id, $DB->get_field('forum_posts', 'userid', ['id' => $postid]));
+        }
+        $this->assertEquals(3, forum_count_user_posts($this->forum->id, $this->student->id)->postcount);
+        $this->assertSame(3, $this->flag_post_count($flagid));
+        $this->assertSame('pending', $DB->get_field('local_forumcare_report', 'status', ['id' => $reportid]));
+    }
+
+    /**
+     * "Suspend" on a flag suspends its student and closes it; staff are not offered it.
+     */
+    public function test_flag_suspend(): void {
+        global $DB;
+        $admin = get_admin();
+        [$flagid] = $this->flag_and_report();
+
+        helper::apply_moderation($flagid, 'suspend_course', (int) $admin->id);
+        $this->assertSame('suspendedcourse', $DB->get_field('local_forumcare_report', 'outcome', ['id' => $flagid]));
+        $this->assertTrue($DB->record_exists_sql(
+            "SELECT 1 FROM {user_enrolments} ue JOIN {enrol} e ON e.id = ue.enrolid
+              WHERE ue.userid = :userid AND e.courseid = :courseid AND ue.status = :suspended",
+            ['userid' => $this->student->id, 'courseid' => $this->course->id, 'suspended' => ENROL_USER_SUSPENDED]
+        ));
+    }
+
+    /**
+     * The flag's row offers the full set of actions, and its posts show when they are hidden or removed.
+     */
+    public function test_flag_buttons_and_badges(): void {
+        $admin = get_admin();
+        [$flagid, , $postids] = $this->flag_and_report();
+        $this->setAdminUser();
+        $row = function () use ($flagid) {
+            $table = new \local_forumcare\output\report_table(
+                't' . random_string(6),
+                (int) $this->course->id,
+                0,
+                0,
+                0,
+                true,
+                \local_forumcare\output\report_table::SOURCE_ALL
+            );
+            $table->define_baseurl(new \moodle_url('/local/forumcare/report.php', ['courseid' => $this->course->id]));
+            $table->setup();
+            $table->query_db(100, false);
+            return [$table->rawdata[$flagid], $table];
+        };
+
+        [$r, $table] = $row();
+        $actions = $table->col_actions($r);
+        foreach (['ok', 'hide', 'remove', 'suspend_course', 'suspend_site'] as $action) {
+            $this->assertStringContainsString("moderate=$action", $actions);
+        }
+        $this->assertStringContainsString('Remove posts', $actions);
+        $this->assertStringContainsString('Hide posts', $actions);
+        $this->assertStringNotContainsString('moderate=frivolous', $actions);
+
+        helper::apply_moderation($flagid, 'hide', (int) $admin->id);
+        [$r, $table] = $row();
+        $this->assertSame(3, substr_count($table->col_post($r), get_string('posthiddenbadge', 'local_forumcare')));
+        $this->assertStringContainsString('>Yes<', $table->col_post($r));
+        $this->assertStringNotContainsString('moderate=hide', $table->col_actions($r));
+
+        helper::apply_moderation($flagid, 'remove', (int) $admin->id);
+        [$r, $table] = $row();
+        $post = $table->col_post($r);
+        $this->assertSame(3, substr_count($post, get_string('postremovedsubject', 'local_forumcare')));
+        $this->assertStringNotContainsString('discuss.php', $post);
+        $actions = $table->col_actions($r);
+        $this->assertStringContainsString('Decision: Removed', $actions);
+        $this->assertStringContainsString('moderate=undo', $actions);
     }
 
     /**
