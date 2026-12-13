@@ -875,6 +875,10 @@ class report_table extends \table_sql {
                 get_string($flag ? 'removepoststitle' : 'removeposttitle', 'local_forumcare'),
                 'delete'
             );
+            // The same dialogue for local_forumcare/review_queue, which applies the decision without a reload.
+            $attributes['data-confirm-title'] = get_string($flag ? 'removepoststitle' : 'removeposttitle', 'local_forumcare');
+            $attributes['data-confirm-body'] = get_string($flag ? 'removepostsconfirm' : 'removepostconfirm', 'local_forumcare');
+            $attributes['data-confirm-button'] = get_string($flag ? 'action:removeposts' : 'action:removepost', 'local_forumcare');
             return $OUTPUT->action_link($url, get_string($langkey, 'local_forumcare'), $confirm, $attributes);
         }
         return \html_writer::link($url, get_string($langkey, 'local_forumcare'), $attributes);

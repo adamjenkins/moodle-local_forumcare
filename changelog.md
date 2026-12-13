@@ -4,6 +4,16 @@ All notable changes to this plugin are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Changed
+
+- The review queue applies decisions through `local_forumcare_moderate_report`
+  (new AMD module `local_forumcare/review_queue`) and swaps in a fresh copy of
+  the list, region `#local-forumcare-reportlist`, keeping open groups open,
+  instead of reloading the page. The Remove confirmation uses
+  `core/notification` `deleteCancelPromise()` with the same strings.
+
 ## [1.3.0] - 2026-12-13
 
 ### Added

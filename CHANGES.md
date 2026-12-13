@@ -1,5 +1,13 @@
 # Changes
 
+## Unreleased
+
+- **Decisions without a reload.** A decision in the review queue (Mark as
+  OK, Hide, Remove, Suspend, Undo this judgment...) is applied in place: the
+  list updates and every group you had open stays open, so working through
+  one person's reports no longer closes their section after each decision.
+  Without JavaScript the buttons work as before.
+
 ## v1.3.0
 
 Repeated short replies detection, grouping in the review queue, an undoable

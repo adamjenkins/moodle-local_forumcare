@@ -76,3 +76,14 @@ Feature: Remove a reported post, and undo the removal
     And I should see "Rude reply" in the "table.generaltable" "css_element"
     And I click on "Show all reports by this reporter" "link" in the "Spam reply" "table_row"
     And I should see "Rude reply" in the "table.generaltable" "css_element"
+
+  @javascript
+  Scenario: A decision in a grouped review queue leaves the group open
+    Given I am on the "C1" "local_forumcare > Review queue" page logged in as teacher1
+    And I set the field "Group by" to "Reportee"
+    And I press "Apply filter"
+    And I click on "details.local-forumcare-group summary" "css_element"
+    When I click on "Mark as OK" "link" in the "Rude reply" "table_row"
+    Then "Undo this judgment" "link" should exist in the "Rude reply" "table_row"
+    And "details.local-forumcare-group[open]" "css_element" should exist
+    And "Mark as OK" "link" should exist in the "Spam reply" "table_row"

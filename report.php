@@ -206,6 +206,9 @@ if (!$showall) {
 }
 echo html_writer::end_div();
 
+// The list is one region, so local_forumcare/review_queue can apply a decision and swap in a fresh copy
+// without reloading the page or closing the groups that are open.
+echo html_writer::start_div('', ['id' => 'local-forumcare-reportlist']);
 $viewparams = $filterparams + ($showall ? ['showall' => 1] : []);
 if ($groupby === report_table::GROUPBY_NONE) {
     $table = new report_table('local-forumcare-reports', $courseid, $forumid, $reporterid, $reporteeid, (bool) $showall, $source);
@@ -292,5 +295,8 @@ if ($groupby === report_table::GROUPBY_NONE) {
     $pagingurl = new moodle_url($baseurl, array_diff_key($viewparams, ['gpage' => 0]));
     echo $OUTPUT->paging_bar($totalgroups, $groupspage, $groupsperpage, $pagingurl, 'gpage');
 }
+
+echo html_writer::end_div();
+$PAGE->requires->js_call_amd('local_forumcare/review_queue', 'init');
 
 echo $OUTPUT->footer();
