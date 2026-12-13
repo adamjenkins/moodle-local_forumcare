@@ -73,7 +73,7 @@ Feature: Flag repeated short replies and group the review queue
       | Message | Sure |
     And I am on the "C1" "local_forumcare > Review queue" page logged in as teacher1
     And I click on "Remove posts" "link" in the "table.generaltable" "css_element"
-    And I click on "Remove posts" "button" in the "Remove these posts?" "dialogue"
+    And I click on "Remove posts" "button" in the ".modal.show" "css_element"
     Then I should see "Decision: Removed" in the "table.generaltable" "css_element"
     And I should see "Removed by a moderator" in the ".local-forumcare-flagposts" "css_element"
     And I should see "I agree" in the ".local-forumcare-flagposts" "css_element"

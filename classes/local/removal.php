@@ -506,6 +506,27 @@ class removal {
             // Ratings of the post count towards the author's grade only while it is theirs.
             $forum->cmidnumber = $cm->idnumber;
             forum_update_grades($forum, $authorid);
+            // Before Moodle 5.1, rating_manager::get_user_grades() returns nothing for a user left with no
+            // ratings, so forum_update_grades() keeps the old grade: clear it as 5.1 and later do.
+            require_once($CFG->dirroot . '/rating/lib.php');
+            $grades = (new \rating_manager())->get_user_grades((object) [
+                'component' => 'mod_forum',
+                'ratingarea' => 'post',
+                'contextid' => $context->id,
+                'modulename' => 'forum',
+                'moduleid' => $forum->id,
+                'userid' => $authorid,
+                'aggregationmethod' => $forum->assessed,
+                'scaleid' => $forum->scale,
+                'itemtable' => 'forum_posts',
+                'itemtableusercolumn' => 'userid',
+            ]);
+            if (empty($grades[$authorid])) {
+                require_once($CFG->libdir . '/gradelib.php');
+                grade_update('mod/forum', $forum->course, 'mod', 'forum', $forum->id, 0, [
+                    $authorid => (object) ['userid' => $authorid, 'rawgrade' => null],
+                ]);
+            }
         }
         // Global search must drop, or pick up again, the post's text.
         if (!empty($CFG->enableglobalsearch) && method_exists(\core_search\manager::class, 'request_index_requeue')) {

@@ -44,13 +44,13 @@ Feature: Remove a reported post, and undo the removal
   Scenario: A removed post with a reply leaves a placeholder, one without replies goes, and undoing brings it back
     Given I am on the "C1" "local_forumcare > Review queue" page logged in as teacher1
     When I click on "Remove post" "link" in the "Rude reply" "table_row"
-    And I click on "Remove post" "button" in the "Remove this post?" "dialogue"
+    And I click on "Remove post" "button" in the ".modal.show" "css_element"
     Then I should see "Reviewed (Removed)" in the "table.generaltable" "css_element"
     And I should see "Decision: Removed" in the "table.generaltable" "css_element"
     And I should see "Undo this judgment" in the "table.generaltable" "css_element"
     And I should see "Removed by a moderator" in the "table.generaltable" "css_element"
     And I click on "Remove post" "link" in the "Spam reply" "table_row"
-    And I click on "Remove post" "button" in the "Remove this post?" "dialogue"
+    And I click on "Remove post" "button" in the ".modal.show" "css_element"
     And I should not see "Remove post" in the "table.generaltable" "css_element"
     And I should not see "Mark as OK" in the "table.generaltable" "css_element"
     And I am on the "Care forum" "forum activity" page logged in as student2
