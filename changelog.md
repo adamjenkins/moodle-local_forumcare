@@ -4,6 +4,59 @@ All notable changes to this plugin are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.3.0] - 2026-12-13
+
+### Added
+
+- Repeated short replies flags (`classes/local/shortreplies.php`, table
+  `local_forumcare_flagpost`, report `type` `shortreplies`): a student whose
+  short replies across the course's forum care forums reach the count within
+  the window gets one flag in the review queue, listing the replies. Words
+  are counted for spaced scripts and characters for unspaced ones (Japanese,
+  Chinese, Thai); quoted text, HTML and attachments are not counted; staff
+  are never flagged; edited and deleted replies are re-judged. Flags take the
+  report actions (Mark as OK, Hide posts, Remove posts, Suspend in course or
+  site-wide) on all of their replies and their student.
+- Short-reply settings: site defaults in Site administration, per-course
+  overrides on the new `course_settings.php` page (capability
+  `local/forumcare:managecoursesettings`, columns on
+  `local_forumcare_course`), carried in course backups.
+- "Group by" reporter or reportee in the review queue (user preference
+  `local_forumcare_groupby`), with "Automatic: short replies" and
+  "Automatic: AutoReport" groups, and "Show all reports by this reporter" /
+  "Show all reports about this person" links.
+- "Remove post" (`classes/local/removal.php`, needs `mod/forum:deleteanypost`
+  in the post's current forum): the post leaves the forum (a placeholder with
+  no subject or text, owned by the guest user, stays only when it has
+  replies) and stops counting towards post counts, rating grades and
+  completion. Forum care keeps it in `local_forumcare_removed`, its ratings
+  in `local_forumcare_rmrating`, its discussion's subscriptions in
+  `local_forumcare_rmsub`, and its files in its own file areas, so the
+  removal can be undone. The copy goes with its forum or course, a course
+  reset that deletes posts, or its author's privacy erasure. Uninstalling
+  restores removed posts first.
+- "Undo this judgment": a decided report shows the decision and one grey
+  button; undoing a removal restores the post under its original id.
+- The review queue shows a hidden post's original text, with the whole post
+  behind "Show the whole post".
+- `local_forumcare/removed_posts` relabels removed posts and their
+  discussions with the language string, reading the ids from a JSON data
+  block on the page.
+- Privacy: flags, removed posts, kept ratings and subscriptions, the
+  moderator who hid a removed post, a private reply's recipient and the
+  grouping preference are exported and erased.
+
+### Changed
+
+- Suspending through a report records the outcome `suspendedcourse` or
+  `suspendedsite`.
+- Under separate groups a moderator without "Access all groups" sees and
+  acts on only the flag replies in their own groups.
+
+### Fixed
+
+- Names in the reporter and reportee filters are escaped.
+
 ## [1.2.2] - 2026-11-10
 
 ### Added

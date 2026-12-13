@@ -1,8 +1,9 @@
 # Changes
 
-## Unreleased
+## v1.3.0
 
-Repeated short replies detection, and grouping in the review queue.
+Repeated short replies detection, grouping in the review queue, an undoable
+"Remove post" action, and "Undo this judgment".
 
 - **Repeated short replies.** Forum care now flags a student who keeps
   replying with only a word or two. By default, 3 replies of fewer than
@@ -67,10 +68,10 @@ Repeated short replies detection, and grouping in the review queue.
   author's data, and deleted with their forum or course. The ratings and
   discussion subscriptions kept with a removed post are stored per user, so
   each rater and subscriber gets them in an export and erasing their data
-  removes them (undoing the removal no longer brings them back); the
+  removes them (undoing the removal does not bring them back); the
   moderator who had hidden the post and a private reply's recipient are
   covered too.
-- **Separate groups.** A short-replies flag still counts across the whole
+- **Separate groups.** A short-replies flag counts across the whole
   course, but a moderator limited to their own groups sees only the
   replies in their groups, with their count, and Hide posts and Remove
   posts act on those replies only. A flag with none of their replies is not
@@ -78,32 +79,9 @@ Repeated short replies detection, and grouping in the review queue.
 - **Language strings.** "Removed by a moderator" is never stored in the
   post: the placeholder keeps no subject or text, as core does for an
   erased post, and the discussion page and discussion list show the
-  language string in each viewer's language. The script gets the post ids
-  from a data block on the page and the label from the language pack.
+  language string in each viewer's language. A removed first post's
+  discussion keeps a title in the site's language for breadcrumbs, the
+  Moodle app and search. On Moodle 5.0 and 5.1 the removal's confirmation
+  dialogue is titled "Confirm" (custom titles arrived in 5.2).
 - The names in the review queue's reporter and reportee filters are
   escaped.
-
-## v1.2.2
-
-Fixes to site-wide suspension, privacy requests, backup and restore, and
-duplicate reports.
-
-- **Site-wide suspension spares more moderators.** A site-wide suspension
-  locks the whole account, so neither the automatic threshold nor the
-  "Suspend site-wide" action now suspends anyone who can review reports or
-  edit any course on the site, or who has a role at site or category level.
-  Before, only their role in the reported post's course was checked. The
-  review queue no longer offers "Suspend site-wide" for such users, and a
-  clear message explains why if it is attempted.
-- **Privacy erasure.** Deleting the data of a second user who reported the
-  same post no longer fails.
-- **Privacy export.** A user's data export now also lists the reports filed
-  against their own posts (reason, status and outcome), without saying who
-  filed them or showing the reporter's comment.
-- **Backup and restore.** A forum backup with user data (including the
-  recycle bin's automatic backups) now carries the original content of its
-  hidden posts. After a restore, a hidden post stays hidden and its original
-  content is kept, instead of being lost and leaving only the placeholder.
-  Reports themselves are still never backed up.
-- Clicking Report twice quickly can no longer file two reports for the same
-  post by the same user.
