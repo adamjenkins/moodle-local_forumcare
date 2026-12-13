@@ -23,8 +23,8 @@
  */
 
 /**
- * Restore every hidden post's original content before the plugin's tables are
- * dropped.
+ * Restore every hidden post's original content, and every removed post, before
+ * the plugin's tables are dropped.
  *
  * Hiding a post overwrites the live {forum_posts} row with a placeholder and
  * keeps the only copy of the original in {local_forumcare_hidden}. If the plugin
@@ -50,6 +50,17 @@ function xmldb_local_forumcare_uninstall(): bool {
         ]);
     }
     $backups->close();
+
+    // Removed posts kept for undoing would be lost with the table: put them back in their forums.
+    $removedposts = $DB->get_fieldset_select('local_forumcare_removed', 'postid', '1 = 1');
+    foreach ($removedposts as $postid) {
+        try {
+            \local_forumcare\local\removal::restore((int) $postid);
+        } catch (\moodle_exception $e) {
+            // Its discussion or forum is gone: there is nowhere to put it back.
+            debugging('local_forumcare: removed post ' . $postid . ' not restored: ' . $e->getMessage(), DEBUG_DEVELOPER);
+        }
+    }
 
     // Core leaves plugin user preferences behind on uninstall.
     $DB->delete_records('user_preferences', ['name' => 'local_forumcare_groupby']);

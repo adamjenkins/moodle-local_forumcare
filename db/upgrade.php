@@ -208,5 +208,40 @@ function xmldb_local_forumcare_upgrade($oldversion) {
         upgrade_plugin_savepoint(true, 2026120500, 'local', 'forumcare');
     }
 
+    if ($oldversion < 2026121300) {
+        // Removed posts are kept in forum care's own table, so a removal can be undone.
+        $table = new xmldb_table('local_forumcare_removed');
+        $table->add_field('id', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, XMLDB_SEQUENCE, null);
+        $table->add_field('postid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('discussionid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('forumid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('courseid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('userid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('subject', XMLDB_TYPE_CHAR, '255', null, null, null, null);
+        $table->add_field('message', XMLDB_TYPE_TEXT, null, null, null, null, null);
+        $table->add_field('messageformat', XMLDB_TYPE_INTEGER, '2', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('created', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('placeholder', XMLDB_TYPE_INTEGER, '1', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('postdata', XMLDB_TYPE_TEXT, null, null, XMLDB_NOTNULL, null, null);
+        $table->add_field('discussiondata', XMLDB_TYPE_TEXT, null, null, null, null, null);
+        $table->add_field('ratingsdata', XMLDB_TYPE_TEXT, null, null, null, null, null);
+        $table->add_field('tagsdata', XMLDB_TYPE_TEXT, null, null, null, null, null);
+        $table->add_field('hiddendata', XMLDB_TYPE_TEXT, null, null, null, null, null);
+        $table->add_field('reportids', XMLDB_TYPE_TEXT, null, null, null, null, null);
+        $table->add_field('removedby', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('timeremoved', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
+        $table->add_index('postid', XMLDB_INDEX_UNIQUE, ['postid']);
+        $table->add_index('forumid', XMLDB_INDEX_NOTUNIQUE, ['forumid']);
+        $table->add_index('courseid', XMLDB_INDEX_NOTUNIQUE, ['courseid']);
+        $table->add_index('discussionid', XMLDB_INDEX_NOTUNIQUE, ['discussionid']);
+        $table->add_index('userid', XMLDB_INDEX_NOTUNIQUE, ['userid']);
+        if (!$dbman->table_exists($table)) {
+            $dbman->create_table($table);
+        }
+
+        upgrade_plugin_savepoint(true, 2026121300, 'local', 'forumcare');
+    }
+
     return true;
 }

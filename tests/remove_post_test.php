@@ -20,12 +20,13 @@ use local_forumcare\local\helper;
 use local_forumcare\output\report_table;
 
 /**
- * Tests for the "Remove post" moderation action.
+ * Tests for the "Remove post" moderation action and undoing it.
  *
  * @package    local_forumcare
  * @copyright  2026 Adam Jenkins <adam@wisecat.net>
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  * @covers     \local_forumcare\local\helper::apply_moderation
+ * @covers     \local_forumcare\local\removal
  */
 final class remove_post_test extends \advanced_testcase {
     /** @var \stdClass */
@@ -122,13 +123,33 @@ final class remove_post_test extends \advanced_testcase {
     }
 
     /**
-     * A removed post that has replies stays as an anonymous placeholder: no content, no author,
-     * no attachments, and it no longer counts as the student's post.
+     * The decision column of a report, as the given user sees it in the review queue.
+     *
+     * @param int $reportid
+     * @param \stdClass $user
+     * @return array [row, report_table]
      */
-    public function test_remove_post_with_replies_leaves_anonymous_placeholder(): void {
+    private function queue_row(int $reportid, \stdClass $user): array {
+        $this->setUser($user);
+        $table = new report_table('t' . random_string(6), (int) $this->course->id, 0, 0, 0, true, report_table::SOURCE_ALL);
+        $table->define_baseurl(new \moodle_url('/local/forumcare/report.php', ['courseid' => $this->course->id]));
+        $table->setup();
+        $table->query_db(100, false);
+        $this->assertArrayHasKey($reportid, $table->rawdata);
+        return [$table->rawdata[$reportid], $table];
+    }
+
+    /**
+     * A removed post that has replies stays as an anonymous placeholder that does not count as
+     * the student's post; undoing the removal puts back the post, its author, its file, its
+     * hidden state and the reports, and it counts again.
+     */
+    public function test_remove_post_with_replies_leaves_placeholder_and_undo_restores_it(): void {
         global $CFG, $DB;
+        require_once($CFG->dirroot . '/mod/forum/lib.php');
         $post = $this->post($this->student, 0, 'You are all idiots.');
         $reply = $this->post($this->other, (int) $post->id, 'That is not kind.');
+        $original = $DB->get_record('forum_posts', ['id' => $post->id]);
         $cm = get_coursemodule_from_instance('forum', $this->forum->id);
         $context = \context_module::instance($cm->id);
         get_file_storage()->create_file_from_string([
@@ -136,11 +157,13 @@ final class remove_post_test extends \advanced_testcase {
             'itemid' => $post->id, 'filepath' => '/', 'filename' => 'rant.txt',
         ], 'More of the same.');
         $this->assertSame(COMPLETION_COMPLETE, $this->completion_state($this->student));
+        $this->assertSame(1, (int) forum_count_user_posts($this->forum->id, $this->student->id)->postcount);
 
         $first = $this->report($post, $this->other);
         $second = $this->report($post, $this->teacher);
+        // Removing a post that is already hidden keeps its original text.
         helper::apply_moderation($first, 'hide', (int) $this->teacher->id);
-        $this->assertTrue($DB->record_exists('local_forumcare_hidden', ['postid' => $post->id]));
+        $hiddenmessage = $DB->get_field('forum_posts', 'message', ['id' => $post->id]);
 
         helper::apply_moderation($first, 'remove', (int) $this->teacher->id);
 
@@ -149,63 +172,104 @@ final class remove_post_test extends \advanced_testcase {
         $this->assertEquals(1, $row->deleted);
         $this->assertEquals($CFG->siteguest, $row->userid);
         $this->assertStringNotContainsString('idiots', $row->message . $row->subject);
-        $this->assertSame(get_string('postremovedsubject', 'local_forumcare'), $row->subject);
+        $this->assertSame('Removed by a moderator', $row->subject);
         $this->assertSame('', $row->attachment);
         $this->assertFalse($DB->record_exists('local_forumcare_hidden', ['postid' => $post->id]));
         $this->assertTrue(get_file_storage()->is_area_empty($context->id, 'mod_forum', 'attachment', $post->id));
-        // The reply is untouched and still under it.
         $this->assertEquals($post->id, $DB->get_field('forum_posts', 'parent', ['id' => $reply->id]));
-        // Nothing in the forum is the student's any more, so the reply no longer completes the activity.
+        // The placeholder does not count as the student's post: post count, completion.
         $this->assertSame(0, $DB->count_records('forum_posts', ['userid' => $this->student->id]));
+        $this->assertSame(0, (int) forum_count_user_posts($this->forum->id, $this->student->id)->postcount);
         $this->assertSame(COMPLETION_INCOMPLETE, $this->completion_state($this->student));
-
+        // The post is kept by forum care, with its original text and file.
+        $removed = $DB->get_record('local_forumcare_removed', ['postid' => $post->id], '*', MUST_EXIST);
+        $this->assertEquals($this->student->id, $removed->userid);
+        $this->assertSame('You are all idiots.', $removed->message);
+        $this->assertEquals(1, $removed->placeholder);
+        $fs = get_file_storage();
+        $files = $fs->get_area_files($context->id, 'local_forumcare', 'removedattachment', $removed->id, 'id', false);
+        $this->assertCount(1, $files);
         foreach ([$first, $second] as $reportid) {
             $report = $DB->get_record('local_forumcare_report', ['id' => $reportid]);
             $this->assertSame('reviewed', $report->status);
             $this->assertSame('removed', $report->outcome);
             $this->assertEquals($this->teacher->id, $report->reviewedby);
         }
-
-        // Removal is final.
+        // Nothing else can be decided until the removal is undone.
         try {
-            helper::apply_moderation($first, 'undo', (int) $this->teacher->id);
-            $this->fail('A removed post\'s report was reopened');
+            helper::apply_moderation($first, 'ok', (int) $this->teacher->id);
+            $this->fail('A removed post\'s report was marked OK');
         } catch (\moodle_exception $e) {
             $this->assertSame('errorpostremoved', $e->errorcode);
         }
+
+        helper::apply_moderation($second, 'undo', (int) $this->teacher->id);
+
+        $restored = $DB->get_record('forum_posts', ['id' => $post->id]);
+        foreach (['userid', 'subject', 'created', 'modified', 'parent', 'discussion', 'attachment', 'deleted'] as $field) {
+            $this->assertEquals($original->$field, $restored->$field, $field);
+        }
+        // It was hidden pending review when removed, so it comes back hidden, with its original kept.
+        $this->assertSame($hiddenmessage, $restored->message);
+        $hiddenoriginal = $DB->get_field('local_forumcare_hidden', 'originalmessage', ['postid' => $post->id]);
+        $this->assertSame('You are all idiots.', $hiddenoriginal);
+        $this->assertCount(1, get_file_storage()->get_area_files($context->id, 'mod_forum', 'attachment', $post->id, 'id', false));
+        $this->assertTrue(get_file_storage()->is_area_empty($context->id, 'local_forumcare', 'removedattachment', $removed->id));
+        $this->assertFalse($DB->record_exists('local_forumcare_removed', ['postid' => $post->id]));
+        $this->assertSame(1, (int) forum_count_user_posts($this->forum->id, $this->student->id)->postcount);
+        $this->assertSame(COMPLETION_COMPLETE, $this->completion_state($this->student));
+        foreach ([$first, $second] as $reportid) {
+            $report = $DB->get_record('local_forumcare_report', ['id' => $reportid]);
+            $this->assertSame('pending', $report->status);
+            $this->assertNull($report->outcome);
+        }
+
+        // Undoing twice changes nothing and loses nothing.
+        helper::apply_moderation($second, 'undo', (int) $this->teacher->id);
+        $this->assertEquals($restored, $DB->get_record('forum_posts', ['id' => $post->id]));
+        $this->assertSame('pending', $DB->get_field('local_forumcare_report', 'status', ['id' => $first]));
     }
 
     /**
-     * A removed post with no replies is deleted outright; its report stays in the queue, unattributed.
+     * A removed post with no replies leaves the forum; the queue still shows the teacher what was
+     * removed and who wrote it, with the decision and one "Undo this judgment" button.
      */
-    public function test_remove_post_without_replies_deletes_it(): void {
+    public function test_remove_post_without_replies_deletes_it_and_undo_restores_it(): void {
         global $DB;
-        $this->setUser($this->teacher);
         $post = $this->post($this->student, 0, 'Spam spam spam.');
+        $original = $DB->get_record('forum_posts', ['id' => $post->id]);
         $reportid = $this->report($post, $this->other);
 
         helper::apply_moderation($reportid, 'remove', (int) $this->teacher->id);
 
         $this->assertFalse($DB->record_exists('forum_posts', ['id' => $post->id]));
         $this->assertTrue($DB->record_exists('forum_discussions', ['id' => $this->discussion->id]));
+        $this->assertEquals(0, $DB->get_field('local_forumcare_removed', 'placeholder', ['postid' => $post->id]));
 
-        $table = new report_table('t-removed', (int) $this->course->id, 0, 0, 0, true, report_table::SOURCE_ALL);
-        $table->define_baseurl(new \moodle_url('/local/forumcare/report.php', ['courseid' => $this->course->id]));
-        $table->setup();
-        $table->query_db(100, false);
-        $this->assertArrayHasKey($reportid, $table->rawdata);
-        $row = $table->rawdata[$reportid];
-        $this->assertStringContainsString(get_string('postremovedsubject', 'local_forumcare'), $table->col_post($row));
-        $this->assertStringNotContainsString('Spam', $table->col_post($row));
-        $this->assertSame(get_string('removedauthor', 'local_forumcare'), $table->col_reportee($row));
-        $this->assertStringNotContainsString('Sam', $table->col_reportee($row));
-        $this->assertSame('', $table->col_actions($row));
+        [$row, $table] = $this->queue_row($reportid, $this->teacher);
+        $this->assertStringContainsString('Removed by a moderator', $table->col_post($row));
+        $this->assertStringContainsString('Spam spam spam.', $table->col_post($row));
+        $this->assertStringContainsString('Sam Writer', $table->col_reportee($row));
+        $actions = $table->col_actions($row);
+        $this->assertStringContainsString('Decision: Removed', $actions);
+        $this->assertStringContainsString('Undo this judgment', $actions);
+        $this->assertStringContainsString('btn-secondary', $actions);
+        $this->assertStringNotContainsString('btn-danger', $actions);
+        $this->assertStringNotContainsString('btn-success', $actions);
+        $this->assertSame(1, substr_count($actions, 'moderate='));
+
+        helper::apply_moderation($reportid, 'undo', (int) $this->teacher->id);
+
+        $restored = $DB->get_record('forum_posts', ['id' => $post->id]);
+        $this->assertEquals($original, $restored);
+        $this->assertSame('pending', $DB->get_field('local_forumcare_report', 'status', ['id' => $reportid]));
     }
 
     /**
-     * A discussion's first post: without replies the discussion goes; with replies its name and author are anonymised.
+     * A discussion's first post: without replies the discussion goes, with replies it is headed by
+     * the placeholder; undoing either brings back the discussion as it was, under the same ids.
      */
-    public function test_remove_first_post(): void {
+    public function test_remove_and_restore_first_post(): void {
         global $CFG, $DB;
         $gen = $this->getDataGenerator()->get_plugin_generator('mod_forum');
         $lonely = $gen->create_discussion([
@@ -219,20 +283,172 @@ final class remove_post_test extends \advanced_testcase {
         $gen->create_post([
             'discussion' => $answered->id, 'parent' => $answered->firstpost, 'userid' => $this->other->id,
         ]);
+        $lonelyrow = $DB->get_record('forum_discussions', ['id' => $lonely->id]);
+        $lonelypost = $DB->get_record('forum_posts', ['id' => $lonely->firstpost]);
 
-        $first = $this->report($DB->get_record('forum_posts', ['id' => $lonely->firstpost]), $this->other);
+        $first = $this->report($lonelypost, $this->other);
         $second = $this->report($DB->get_record('forum_posts', ['id' => $answered->firstpost]), $this->other);
         helper::apply_moderation($first, 'remove', (int) $this->teacher->id);
         helper::apply_moderation($second, 'remove', (int) $this->teacher->id);
 
         $this->assertFalse($DB->record_exists('forum_discussions', ['id' => $lonely->id]));
         $discussion = $DB->get_record('forum_discussions', ['id' => $answered->id]);
-        $this->assertSame(get_string('postremovedsubject', 'local_forumcare'), $discussion->name);
+        $this->assertSame('Removed by a moderator', $discussion->name);
         $this->assertEquals($CFG->siteguest, $discussion->userid);
+        $this->assertSame(0, $DB->count_records('forum_discussions', ['userid' => $this->student->id]));
+
+        helper::apply_moderation($first, 'undo', (int) $this->teacher->id);
+        helper::apply_moderation($second, 'undo', (int) $this->teacher->id);
+
+        $this->assertEquals($lonelyrow, $DB->get_record('forum_discussions', ['id' => $lonely->id]));
+        $this->assertEquals($lonelypost, $DB->get_record('forum_posts', ['id' => $lonely->firstpost]));
+        $discussion = $DB->get_record('forum_discussions', ['id' => $answered->id]);
+        $this->assertSame('Another rude title', $discussion->name);
+        $this->assertEquals($this->student->id, $discussion->userid);
     }
 
     /**
-     * Only moderators who may delete any post in the forum can remove; the button is not offered to others.
+     * Ratings of a removed post stop counting towards the author's grade and count again once it is restored.
+     */
+    public function test_ratings_leave_the_grade_and_come_back(): void {
+        global $CFG, $DB;
+        require_once($CFG->libdir . '/gradelib.php');
+        require_once($CFG->dirroot . '/rating/lib.php');
+        $forum = $this->getDataGenerator()->create_module('forum', [
+            'course' => $this->course->id, 'assessed' => RATING_AGGREGATE_SUM, 'scale' => 10,
+        ]);
+        helper::set_forum_enabled((int) $forum->id, true);
+        $discussion = $this->getDataGenerator()->get_plugin_generator('mod_forum')->create_discussion([
+            'course' => $this->course->id, 'forum' => $forum->id, 'userid' => $this->student->id, 'name' => 'Rated',
+        ]);
+        $cm = get_coursemodule_from_instance('forum', $forum->id);
+        $DB->insert_record('rating', (object) [
+            'contextid' => \context_module::instance($cm->id)->id, 'component' => 'mod_forum', 'ratingarea' => 'post',
+            'itemid' => $discussion->firstpost, 'scaleid' => 10, 'rating' => 7, 'userid' => $this->teacher->id,
+            'timecreated' => time(), 'timemodified' => time(),
+        ]);
+        $forumrow = $DB->get_record('forum', ['id' => $forum->id]);
+        $forumrow->cmidnumber = $cm->idnumber;
+        forum_update_grades($forumrow, $this->student->id);
+        $grade = fn() => grade_get_grades($this->course->id, 'mod', 'forum', $forum->id, $this->student->id)
+            ->items[0]->grades[$this->student->id]->grade;
+        $this->assertEquals(7, $grade());
+
+        $reportid = $this->report($DB->get_record('forum_posts', ['id' => $discussion->firstpost]), $this->other);
+        helper::apply_moderation($reportid, 'remove', (int) $this->teacher->id);
+        $this->assertEmpty($grade());
+
+        helper::apply_moderation($reportid, 'undo', (int) $this->teacher->id);
+        $this->assertEquals(7, $grade());
+        $this->assertSame(1, $DB->count_records('rating', ['itemid' => $discussion->firstpost, 'component' => 'mod_forum']));
+    }
+
+    /**
+     * Replies written under the placeholder after the removal stay when the post is restored.
+     */
+    public function test_replies_to_the_placeholder_stay(): void {
+        global $DB;
+        $post = $this->post($this->student, 0, 'Rude.');
+        $this->post($this->other, (int) $post->id, 'Hmm.');
+        $reportid = $this->report($post, $this->other);
+        helper::apply_moderation($reportid, 'remove', (int) $this->teacher->id);
+        // A later reply in the thread, under the placeholder.
+        $later = $this->post($this->teacher, (int) $post->id, 'Please keep it civil.');
+
+        helper::apply_moderation($reportid, 'undo', (int) $this->teacher->id);
+
+        $this->assertEquals($post->id, $DB->get_field('forum_posts', 'parent', ['id' => $later->id]));
+        $this->assertSame(2, $DB->count_records('forum_posts', ['parent' => $post->id]));
+        $this->assertEquals($this->student->id, $DB->get_field('forum_posts', 'userid', ['id' => $post->id]));
+    }
+
+    /**
+     * A removed reply whose discussion is deleted since cannot be restored: the error says so and nothing is lost.
+     */
+    public function test_restore_refused_when_discussion_deleted(): void {
+        global $CFG, $DB;
+        require_once($CFG->dirroot . '/mod/forum/lib.php');
+        $post = $this->post($this->student, 0, 'Rude.');
+        $reportid = $this->report($post, $this->other);
+        helper::apply_moderation($reportid, 'remove', (int) $this->teacher->id);
+        $cm = get_coursemodule_from_instance('forum', $this->forum->id);
+        forum_delete_discussion(
+            $DB->get_record('forum_discussions', ['id' => $this->discussion->id]),
+            false,
+            $this->course,
+            $cm,
+            $DB->get_record('forum', ['id' => $this->forum->id])
+        );
+
+        try {
+            helper::apply_moderation($reportid, 'undo', (int) $this->teacher->id);
+            $this->fail('A reply was restored into a deleted discussion');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('errorcannotrestorepost', $e->errorcode);
+        }
+        $this->assertTrue($DB->record_exists('local_forumcare_removed', ['postid' => $post->id]));
+        $this->assertSame('removed', $DB->get_field('local_forumcare_report', 'outcome', ['id' => $reportid]));
+    }
+
+    /**
+     * Deleting the forum deletes forum care's copy of the removed post, and its files.
+     */
+    public function test_deleting_the_forum_deletes_the_copy(): void {
+        global $DB;
+        $post = $this->post($this->student, 0, 'Rude.');
+        $cm = get_coursemodule_from_instance('forum', $this->forum->id);
+        $context = \context_module::instance($cm->id);
+        get_file_storage()->create_file_from_string([
+            'contextid' => $context->id, 'component' => 'mod_forum', 'filearea' => 'attachment',
+            'itemid' => $post->id, 'filepath' => '/', 'filename' => 'rant.txt',
+        ], 'More.');
+        helper::apply_moderation($this->report($post, $this->other), 'remove', (int) $this->teacher->id);
+        $this->assertTrue($DB->record_exists('local_forumcare_removed', ['postid' => $post->id]));
+
+        // The course_delete_module() function is deprecated from 5.2; cmactions::delete() does not exist before it.
+        if (method_exists(\core_courseformat\local\cmactions::class, 'delete')) {
+            \core_courseformat\formatactions::cm($cm->course)->delete($cm->id);
+        } else {
+            course_delete_module($cm->id);
+        }
+
+        $this->assertFalse($DB->record_exists('local_forumcare_removed', ['postid' => $post->id]));
+        $this->assertSame(0, $DB->count_records('files', ['component' => 'local_forumcare', 'contextid' => $context->id]));
+    }
+
+    /**
+     * Deleting the course deletes forum care's copy of the removed post.
+     */
+    public function test_deleting_the_course_deletes_the_copy(): void {
+        global $DB;
+        $post = $this->post($this->student, 0, 'Rude.');
+        helper::apply_moderation($this->report($post, $this->other), 'remove', (int) $this->teacher->id);
+
+        delete_course($this->course->id, false);
+
+        $this->assertFalse($DB->record_exists('local_forumcare_removed', ['postid' => $post->id]));
+    }
+
+    /**
+     * A course reset that deletes forum posts deletes the copy; one that does not keeps the copy and its report.
+     */
+    public function test_course_reset(): void {
+        global $CFG, $DB;
+        require_once($CFG->dirroot . '/course/lib.php');
+        $post = $this->post($this->student, 0, 'Rude.');
+        $reportid = $this->report($post, $this->other);
+        helper::apply_moderation($reportid, 'remove', (int) $this->teacher->id);
+
+        reset_course_userdata((object) ['id' => $this->course->id, 'reset_completion' => 1]);
+        $this->assertTrue($DB->record_exists('local_forumcare_removed', ['postid' => $post->id]));
+        $this->assertTrue($DB->record_exists('local_forumcare_report', ['id' => $reportid]));
+
+        reset_course_userdata((object) ['id' => $this->course->id, 'reset_forum_all' => 1]);
+        $this->assertFalse($DB->record_exists('local_forumcare_removed', ['postid' => $post->id]));
+    }
+
+    /**
+     * Only moderators who may delete any post in the forum can remove or restore; the buttons are not offered to others.
      */
     public function test_remove_needs_delete_any_post(): void {
         global $DB;
@@ -252,33 +468,122 @@ final class remove_post_test extends \advanced_testcase {
         }
         $this->assertTrue($DB->record_exists('forum_posts', ['id' => $post->id, 'deleted' => 0]));
 
-        $this->setUser($this->teacher);
-        $table = new report_table('t-cap', (int) $this->course->id, 0, 0, 0, true, report_table::SOURCE_ALL);
-        $table->define_baseurl(new \moodle_url('/local/forumcare/report.php', ['courseid' => $this->course->id]));
-        $table->setup();
-        $table->query_db(100, false);
-        $this->assertStringNotContainsString('moderate=remove', $table->col_actions($table->rawdata[$reportid]));
+        [$row, $table] = $this->queue_row($reportid, $this->teacher);
+        $this->assertStringNotContainsString('moderate=remove', $table->col_actions($row));
+        [$row, $table] = $this->queue_row($reportid, get_admin());
+        $this->assertStringContainsString('moderate=remove', $table->col_actions($row));
 
-        $this->setAdminUser();
-        $table = new report_table('t-cap2', (int) $this->course->id, 0, 0, 0, true, report_table::SOURCE_ALL);
-        $table->define_baseurl(new \moodle_url('/local/forumcare/report.php', ['courseid' => $this->course->id]));
-        $table->setup();
-        $table->query_db(100, false);
-        $this->assertStringContainsString('moderate=remove', $table->col_actions($table->rawdata[$reportid]));
+        // Removed by the admin: the teacher sees the decision but cannot undo it.
+        $admin = get_admin();
+        helper::apply_moderation($reportid, 'remove', (int) $admin->id);
+        [$row, $table] = $this->queue_row($reportid, $this->teacher);
+        $this->assertStringContainsString('Decision: Removed', $table->col_actions($row));
+        $this->assertStringNotContainsString('moderate=undo', $table->col_actions($row));
+        try {
+            helper::apply_moderation($reportid, 'undo', (int) $this->teacher->id);
+            $this->fail('A teacher without mod/forum:deleteanypost restored a post');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('errorcannotremovepost', $e->errorcode);
+        }
+        $this->assertFalse($DB->record_exists('forum_posts', ['id' => $post->id]));
     }
 
     /**
-     * The reporter of a deleted post's report still finds that report in a privacy request.
+     * Privacy: the author gets their removed post in an export, an erasure deletes it, and the
+     * reporter still finds their report.
      */
-    public function test_privacy_reporter_keeps_report_of_deleted_post(): void {
+    public function test_privacy_removed_post(): void {
+        global $DB;
         $post = $this->post($this->student, 0, 'Spam.');
         $reportid = $this->report($post, $this->other);
         helper::apply_moderation($reportid, 'remove', (int) $this->teacher->id);
-
-        $contexts = privacy\provider::get_contexts_for_userid((int) $this->other->id)->get_contextids();
         $cm = get_coursemodule_from_instance('forum', $this->forum->id);
-        $this->assertContains((int) \context_module::instance($cm->id)->id, array_map('intval', $contexts));
-        // The author has nothing left here.
-        $this->assertSame([], privacy\provider::get_contexts_for_userid((int) $this->student->id)->get_contextids());
+        $context = \context_module::instance($cm->id);
+
+        $contexts = array_map('intval', privacy\provider::get_contexts_for_userid((int) $this->other->id)->get_contextids());
+        $this->assertContains((int) $context->id, $contexts);
+        $contexts = array_map('intval', privacy\provider::get_contexts_for_userid((int) $this->student->id)->get_contextids());
+        $this->assertContains((int) $context->id, $contexts);
+        $userlist = new \core_privacy\local\request\userlist($context, 'local_forumcare');
+        privacy\provider::get_users_in_context($userlist);
+        $this->assertContains((int) $this->student->id, array_map('intval', $userlist->get_userids()));
+        $this->assertContains((int) $this->teacher->id, array_map('intval', $userlist->get_userids()));
+
+        $approved = new \core_privacy\local\request\approved_contextlist($this->student, 'local_forumcare', [$context->id]);
+        privacy\provider::export_user_data($approved);
+        $data = \core_privacy\local\request\writer::with_context($context)->get_data(['Forum care']);
+        $this->assertCount(1, $data->removedposts);
+        $this->assertSame('Spam.', $data->removedposts[0]['message']);
+        $this->assertSame('author', $data->removedposts[0]['role']);
+        // The report against the post is still the student's, as reportee.
+        $this->assertSame('reportee', $data->reports[0]['role']);
+
+        privacy\provider::delete_data_for_user($approved);
+        $this->assertFalse($DB->record_exists('local_forumcare_removed', ['postid' => $post->id]));
+        $this->assertTrue($DB->record_exists('local_forumcare_report', ['id' => $reportid]));
+    }
+
+    /**
+     * Privacy: deleting all data in the forum's context deletes the removed posts kept there.
+     */
+    public function test_privacy_delete_context_deletes_removed_posts(): void {
+        global $DB;
+        $post = $this->post($this->student, 0, 'Spam.');
+        helper::apply_moderation($this->report($post, $this->other), 'remove', (int) $this->teacher->id);
+        $cm = get_coursemodule_from_instance('forum', $this->forum->id);
+
+        privacy\provider::delete_data_for_all_users_in_context(\context_module::instance($cm->id));
+
+        $this->assertFalse($DB->record_exists('local_forumcare_removed', ['postid' => $post->id]));
+    }
+
+    /**
+     * The reporter and reportee columns link to every report by, or about, that person, and the
+     * reportee filter and grouping find the author of a removed post.
+     */
+    public function test_show_all_links_and_removed_author(): void {
+        $post = $this->post($this->student, 0, 'Rude.');
+        $this->post($this->other, (int) $post->id, 'Hmm.');
+        $reportid = $this->report($post, $this->other);
+        helper::apply_moderation($reportid, 'remove', (int) $this->teacher->id);
+
+        [$row, $table] = $this->queue_row($reportid, $this->teacher);
+        $reporter = $table->col_reporter($row);
+        $this->assertStringContainsString('Show all reports by this reporter', $reporter);
+        $this->assertStringContainsString('reporterid=' . $this->other->id, $reporter);
+        $reportee = $table->col_reportee($row);
+        $this->assertStringContainsString('Show all reports about this person', $reportee);
+        $this->assertStringContainsString('reporteeid=' . $this->student->id, $reportee);
+
+        $filtered = new report_table('tf', (int) $this->course->id, 0, 0, (int) $this->student->id, true);
+        $filtered->define_baseurl(new \moodle_url('/local/forumcare/report.php', ['courseid' => $this->course->id]));
+        $filtered->setup();
+        $filtered->query_db(100, false);
+        $this->assertArrayHasKey($reportid, $filtered->rawdata);
+
+        [$groups] = $filtered->get_groups(report_table::GROUPBY_REPORTEE);
+        $this->assertEquals($this->student->id, $groups[0]->groupkey);
+    }
+
+    /**
+     * Other decisions get the same treatment: the decision and one grey "Undo this judgment".
+     */
+    public function test_decision_replaces_the_action_buttons(): void {
+        $post = $this->post($this->student, 0, 'Fine, really.');
+        $reportid = $this->report($post, $this->other);
+        helper::apply_moderation($reportid, 'ok', (int) $this->teacher->id);
+
+        [$row, $table] = $this->queue_row($reportid, $this->teacher);
+        $actions = $table->col_actions($row);
+        $this->assertStringContainsString('Decision: OK', $actions);
+        $this->assertStringContainsString('Undo this judgment', $actions);
+        $this->assertSame(1, substr_count($actions, 'moderate='));
+
+        helper::apply_moderation($reportid, 'undo', (int) $this->teacher->id);
+        $post2 = $this->post($this->student, 0, 'Rude.');
+        $suspended = $this->report($post2, $this->other);
+        helper::apply_moderation($suspended, 'suspend_course', (int) $this->teacher->id);
+        [$row, $table] = $this->queue_row($suspended, $this->teacher);
+        $this->assertStringContainsString('Decision: Suspended in this course', $table->col_actions($row));
     }
 }

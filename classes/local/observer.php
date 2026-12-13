@@ -43,6 +43,8 @@ class observer {
         }
 
         $forumid = (int) $event->other['instanceid'];
+        // Removed posts kept for undoing go with their forum (their files went with its context).
+        removal::delete_where('forumid = :forumid', ['forumid' => $forumid]);
         $DB->delete_records('local_forumcare_forum', ['forumid' => $forumid]);
         $DB->delete_records('local_forumcare_report', ['forumid' => $forumid]);
         self::sweep_orphaned_hidden();
@@ -114,6 +116,7 @@ class observer {
         global $DB;
 
         $courseid = (int) $event->objectid;
+        removal::delete_where('courseid = :courseid', ['courseid' => $courseid]);
         $DB->delete_records('local_forumcare_report', ['courseid' => $courseid]);
         $DB->delete_records('local_forumcare_course', ['courseid' => $courseid]);
         $DB->delete_records('local_forumcare_reason', ['courseid' => $courseid]);
@@ -133,10 +136,26 @@ class observer {
     public static function course_reset_ended(\core\event\course_reset_ended $event): void {
         global $DB;
 
+        $courseid = (int) $event->courseid;
+        // A reset that deletes forum posts deletes the removed posts kept for undoing too.
+        $options = $event->other['reset_options'] ?? [];
+        if (!empty($options['reset_forum_all'])) {
+            removal::delete_where('courseid = :courseid', ['courseid' => $courseid]);
+        } else if (!empty($options['reset_forum_types'])) {
+            $types = array_values((array) $options['reset_forum_types']);
+            [$insql, $params] = $DB->get_in_or_equal($types, SQL_PARAMS_NAMED, 'forumtype');
+            removal::delete_where(
+                "courseid = :courseid AND forumid IN (SELECT id FROM {forum} WHERE course = :forumcourse AND type $insql)",
+                ['courseid' => $courseid, 'forumcourse' => $courseid] + $params
+            );
+        }
+
+        // Reports on a removed post that is still kept stay: the post can come back.
         $DB->delete_records_select(
             'local_forumcare_report',
-            'courseid = :courseid AND postid NOT IN (SELECT id FROM {forum_posts})',
-            ['courseid' => (int) $event->courseid]
+            'courseid = :courseid AND postid NOT IN (SELECT id FROM {forum_posts})
+             AND postid NOT IN (SELECT postid FROM {local_forumcare_removed})',
+            ['courseid' => $courseid]
         );
         self::sweep_orphaned_hidden();
         // Also drops the deleted posts from flags whose first post survived.

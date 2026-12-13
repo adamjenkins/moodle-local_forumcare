@@ -95,6 +95,7 @@ if ($moderate !== '' && $reportid) {
                     'errorinvalidflagaction',
                     'errorcannotremovepost',
                     'errorpostremoved',
+                    'errorcannotrestorepost',
                 ];
                 if (!in_array($e->errorcode, $shown, true)) {
                     throw $e;
@@ -128,8 +129,9 @@ $userssql = "SELECT DISTINCT u.id, {$namefields}
                   LEFT JOIN {forum_discussions} d ON d.id = r.discussionid
                   WHERE r.courseid = :courseid1 AND {$groupsql1}
                   UNION
-                  SELECT p.userid FROM {local_forumcare_report} r
-                  JOIN {forum_posts} p ON p.id = r.postid
+                  SELECT " . report_table::REPORTEE_SQL . " FROM {local_forumcare_report} r
+                  LEFT JOIN {forum_posts} p ON p.id = r.postid
+                  LEFT JOIN {local_forumcare_removed} rm ON rm.postid = r.postid
                   LEFT JOIN {forum_discussions} d ON d.id = r.discussionid
                   WHERE r.courseid = :courseid2 AND {$groupsql2}
               )";
@@ -225,6 +227,7 @@ if ($groupby === report_table::GROUPBY_NONE) {
     }
     foreach ($groups as $group) {
         $key = (int) $group->groupkey;
+        $showalllink = '';
         if ($groupby === report_table::GROUPBY_REPORTER && $key === \local_forumcare\local\autoreport::REPORTER_ID) {
             $name = get_string('groupautomatic', 'local_forumcare');
             $slug = 'auto';
@@ -238,6 +241,9 @@ if ($groupby === report_table::GROUPBY_NONE) {
         } else if (isset($users[$key])) {
             $name = fullname($users[$key]);
             $slug = (string) $key;
+            $showalllink = $groupby === report_table::GROUPBY_REPORTER
+                ? report_table::show_all_link($courseid, 'reporterid', $key, 'showallbyreporter')
+                : report_table::show_all_link($courseid, 'reporteeid', $key, 'showallaboutperson');
         } else {
             // A reporter anonymised by a privacy request, or an account that no longer exists.
             $name = get_string('unknownuser');
@@ -264,6 +270,7 @@ if ($groupby === report_table::GROUPBY_NONE) {
         ]);
         echo html_writer::tag('summary', $summary, ['class' => 'card-header']);
         echo html_writer::start_div('card-body');
+        echo $showalllink;
         $table = new report_table(
             'local-forumcare-reports-' . $groupby . '-' . $slug,
             $courseid,

@@ -36,17 +36,28 @@ Repeated short replies detection, and grouping in the review queue.
   Short-reply flags are grouped under "Automatic: short replies" and
   AutoReport's reports under "Automatic: AutoReport". Each moderator's last
   choice is remembered.
-- **Remove post.** A new moderator action removes a reported post for
-  good, after confirmation (it also needs `mod/forum:deleteanypost`). A
-  post nobody has replied to is deleted; a post with replies stays in the
-  thread as core forum's "removed" placeholder, with its content,
-  attachments and ratings wiped and no author shown, and no longer counts
-  as the student's post. Every open report on it is closed as "Removed".
+- **Remove post ("Removed by a moderator").** A new moderator action,
+  one step up from hiding, takes a reported post out of the forum after
+  confirmation (it also needs `mod/forum:deleteanypost`). A post nobody
+  has replied to disappears completely; a post with replies is replaced by
+  a "Removed by a moderator" placeholder so the replies still make sense.
+  Either way it no longer counts as the student's post: post counts, rating
+  grades and activity completion leave it out. Forum care keeps the post
+  (text, author, times, attachments, ratings, tags) in its own table, so
+  the removal can be undone. Every open report on it is closed as
+  "Removed".
+- **Undo this judgment.** Once a report is decided, its action buttons are
+  replaced by the decision and one grey "Undo this judgment" button.
+  Undoing a removal puts the post back where it was, with its original
+  author, time and attachments, and it counts again.
+- **Show all reports by this reporter / about this person.** Links under
+  each name in the review queue list every report by or about that person.
 - The report type filter has a new "Repeated short replies only" option;
   "AutoReport only" lists AutoReport's reports only.
 - Privacy: flags are exported to the student they are about and deleted
   with that student's data; the remembered grouping is exported as a user
-  preference.
+  preference. Removed posts are exported to their author, deleted with the
+  author's data, and deleted with their forum or course.
 
 ## v1.2.2
 

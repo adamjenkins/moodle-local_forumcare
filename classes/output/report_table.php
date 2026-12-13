@@ -83,6 +83,9 @@ class report_table extends \table_sql {
     /** @var array Queue filters added to the moderation action links, so the teacher comes back to the same view. */
     protected $returnparams = [];
 
+    /** @var string SQL for the author of a report's post: kept with the copy of a removed post. */
+    const REPORTEE_SQL = 'COALESCE(rm.userid, p.userid)';
+
     /** @var array Cache of forumid => cmid, to avoid repeated lookups per row. */
     protected $cmidcache = [];
 
@@ -163,7 +166,7 @@ class report_table extends \table_sql {
      */
     protected static function group_expression(string $groupby): string {
         if ($groupby === self::GROUPBY_REPORTEE) {
-            return 'p.userid';
+            return self::REPORTEE_SQL;
         }
         // Short-reply flags have no human reporter: they form their own group, apart from AutoReport.
         return "CASE WHEN r.type = '" . \local_forumcare\local\shortreplies::TYPE . "' THEN "
@@ -304,17 +307,19 @@ class report_table extends \table_sql {
         $reporterfields = \core_user\fields::for_name()->get_sql('reporter', false, 'reporter', '', false)->selects;
         $reporteefields = \core_user\fields::for_name()->get_sql('reportee', false, 'reportee', '', false)->selects;
         $fields = 'r.id, r.postid, r.discussionid, r.forumid, r.courseid, r.reporterid, r.reasonid, r.comment,
-                   r.status, r.outcome, r.timecreated, r.type, p.userid AS reporteeid, p.subject, p.message,
-                   p.deleted AS postdeleted, f.name AS forumname, rs.name AS reasonname,
+                   r.status, r.outcome, r.timecreated, r.type, ' . self::REPORTEE_SQL . ' AS reporteeid,
+                   p.subject, p.message, p.deleted AS postdeleted, rm.id AS removedid, rm.subject AS removedsubject,
+                   rm.message AS removedmessage, f.name AS forumname, rs.name AS reasonname,
                    ' . $reporterfields . ', ' . $reporteefields . ',
                    (SELECT COUNT(*) FROM {local_forumcare_report} r2
                      WHERE r2.postid = r.postid AND r2.status = \'pending\' AND r2.type = \'post\') AS reportcount';
         $from = '{local_forumcare_report} r
             LEFT JOIN {forum_posts} p ON p.id = r.postid
+            LEFT JOIN {local_forumcare_removed} rm ON rm.postid = r.postid
                  JOIN {forum} f ON f.id = r.forumid
             LEFT JOIN {local_forumcare_reason} rs ON rs.id = r.reasonid
             LEFT JOIN {user} reporter ON reporter.id = r.reporterid
-            LEFT JOIN {user} reportee ON reportee.id = p.userid
+            LEFT JOIN {user} reportee ON reportee.id = ' . self::REPORTEE_SQL . '
             LEFT JOIN {forum_discussions} d ON d.id = r.discussionid';
 
         // Under separate groups, a moderator without accessallgroups sees only their groups' reports.
@@ -336,7 +341,7 @@ class report_table extends \table_sql {
             $params['reporterid'] = $reporterid;
         }
         if ($reporteeid) {
-            $where[] = 'p.userid = :reporteeid';
+            $where[] = self::REPORTEE_SQL . ' = :reporteeid';
             $params['reporteeid'] = $reporteeid;
         }
         if ($source === self::SOURCE_AUTO) {
@@ -384,8 +389,19 @@ class report_table extends \table_sql {
         if (($row->type ?? '') === \local_forumcare\local\shortreplies::TYPE) {
             return $this->flag_posts_html($row);
         }
+        if (!empty($row->removedid)) {
+            // Removed by a moderator: the moderator still sees what was removed, kept by forum care.
+            $text = html_entity_decode(
+                shorten_text(strip_tags((string) $row->removedmessage), 100),
+                ENT_QUOTES | ENT_HTML5,
+                'UTF-8'
+            );
+            return \html_writer::span(get_string('postremovedsubject', 'local_forumcare'), 'badge bg-secondary')
+                . '<br>' . format_string((string) $row->removedsubject)
+                . '<br><small class="text-muted">' . s($text) . '</small>';
+        }
         if (($row->outcome ?? null) === 'removed' || self::post_is_gone($row)) {
-            // Removed by a moderator, or deleted outright: nothing of it is shown or linked.
+            // Deleted outright: nothing of it is shown or linked.
             return \html_writer::span(get_string('postremovedsubject', 'local_forumcare'), 'text-muted');
         }
         if ($row->postdeleted) {
@@ -463,7 +479,30 @@ class report_table extends \table_sql {
         }
         $name = fullname(username_load_fields_from_object((object) [], $row, 'reporter'));
         $profileurl = new \moodle_url('/user/profile.php', ['id' => $row->reporterid, 'course' => $row->courseid]);
-        return \html_writer::link($profileurl, $name);
+        return \html_writer::link($profileurl, s($name))
+            . self::show_all_link((int) $row->courseid, 'reporterid', (int) $row->reporterid, 'showallbyreporter');
+    }
+
+    /**
+     * A small link under a name to every report by, or about, that person.
+     *
+     * @param int $courseid
+     * @param string $param reporterid or reporteeid.
+     * @param int $userid
+     * @param string $langkey
+     * @return string
+     */
+    public static function show_all_link(int $courseid, string $param, int $userid, string $langkey): string {
+        $url = new \moodle_url('/local/forumcare/report.php', [
+            'courseid' => $courseid,
+            $param => $userid,
+            'showall' => 1,
+            'groupby' => self::GROUPBY_NONE,
+        ]);
+        return \html_writer::div(
+            \html_writer::link($url, get_string($langkey, 'local_forumcare')),
+            'small local-forumcare-showall'
+        );
     }
 
     /**
@@ -480,7 +519,8 @@ class report_table extends \table_sql {
         }
         $name = fullname(username_load_fields_from_object((object) [], $row, 'reportee'));
         $profileurl = new \moodle_url('/user/profile.php', ['id' => $row->reporteeid, 'course' => $row->courseid]);
-        return \html_writer::link($profileurl, $name);
+        return \html_writer::link($profileurl, s($name))
+            . self::show_all_link((int) $row->courseid, 'reporteeid', (int) $row->reporteeid, 'showallaboutperson');
     }
 
     /**
@@ -565,20 +605,19 @@ class report_table extends \table_sql {
         'frivolous' => 'btn-warning',
         'hide' => 'btn-warning',
         'remove' => 'btn-danger',
-        'undo' => 'btn-outline-secondary',
+        'undo' => 'btn-secondary',
     ];
 
     /**
-     * Render the moderator action buttons: full action set while pending,
-     * a single "undo" once reviewed, nothing for ignored reports.
+     * Render the moderator action buttons: full action set while pending; once
+     * decided, the decision and one grey "Undo this judgment"; nothing for ignored reports.
      *
      * @param \stdClass $row
      * @return string
      */
     public function col_actions(\stdClass $row): string {
         if ($row->status === 'reviewed') {
-            // A removed post cannot come back.
-            return ($row->outcome ?? null) === 'removed' ? '' : $this->action_button($row, 'undo', 'action:undo');
+            return $this->decision_html($row);
         }
 
         if ($row->status !== 'pending') {
@@ -621,6 +660,30 @@ class report_table extends \table_sql {
         }
 
         return implode(' ', $buttons);
+    }
+
+    /**
+     * A reviewed report's decision, with the one button that undoes it.
+     *
+     * Undoing a removal restores the post, so it is offered only to moderators who may
+     * remove posts in the forum, and only while forum care still holds the post.
+     *
+     * @param \stdClass $row
+     * @return string
+     */
+    protected function decision_html(\stdClass $row): string {
+        $outcome = $row->outcome ?? null;
+        $decision = $outcome
+            ? get_string('outcome:' . $outcome, 'local_forumcare')
+            : get_string('status:reviewed', 'local_forumcare');
+        $html = \html_writer::div(
+            get_string('decision', 'local_forumcare', $decision),
+            'fw-bold mb-1 local-forumcare-decision'
+        );
+        if ($outcome === 'removed' && (empty($row->removedid) || !$this->can_remove_in_forum((int) $row->forumid))) {
+            return $html;
+        }
+        return $html . $this->action_button($row, 'undo', 'action:undo');
     }
 
     /**

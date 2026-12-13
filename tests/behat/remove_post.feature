@@ -1,8 +1,8 @@
 @local @local_forumcare
-Feature: Remove a reported post for good
-  In order to take offensive content down once I have decided
+Feature: Remove a reported post, and undo the removal
+  In order to take offensive content down once I have decided, and change my mind if needed
   As a teacher
-  I need to remove a reported post so that nobody can read it or see who wrote it
+  I need to remove a reported post so that nobody can read it or see who wrote it, and restore it
 
   Background:
     Given the following "courses" exist:
@@ -41,22 +41,38 @@ Feature: Remove a reported post for good
       | Spam reply | student2 | Offensive language |
 
   @javascript
-  Scenario: A removed post with a reply stays as an anonymous placeholder, one without replies goes
+  Scenario: A removed post with a reply leaves a placeholder, one without replies goes, and undoing brings it back
     Given I am on the "C1" "local_forumcare > Review queue" page logged in as teacher1
     When I click on "Remove post" "link" in the "Rude reply" "table_row"
     And I click on "Remove post" "button" in the "Remove this post?" "dialogue"
     Then I should see "Reviewed (Removed)" in the "table.generaltable" "css_element"
+    And I should see "Decision: Removed" in the "table.generaltable" "css_element"
+    And I should see "Undo this judgment" in the "table.generaltable" "css_element"
     And I should see "Removed by a moderator" in the "table.generaltable" "css_element"
-    And I should see "Unknown (post removed)" in the "table.generaltable" "css_element"
-    And I should not see "Rude reply" in the "table.generaltable" "css_element"
     And I click on "Remove post" "link" in the "Spam reply" "table_row"
     And I click on "Remove post" "button" in the "Remove this post?" "dialogue"
     And I should not see "Remove post" in the "table.generaltable" "css_element"
-    And I should not see "Undo review" in the "table.generaltable" "css_element"
+    And I should not see "Mark as OK" in the "table.generaltable" "css_element"
     And I am on the "Care forum" "forum activity" page logged in as student2
     And I follow "Week 1"
-    And I should see "This forum post has been removed"
+    And I should see "Removed by a moderator"
     And I should see "That is not a kind thing."
     And I should not see "Everyone here is useless."
     And I should not see "Buy cheap watches now."
     And I should not see "Sam Student"
+    And I am on the "C1" "local_forumcare > Review queue" page logged in as teacher1
+    And I click on "Undo this judgment" "link" in the "Everyone here is useless." "table_row"
+    And I should see "Mark as OK" in the "Rude reply" "table_row"
+    And I am on the "Care forum" "forum activity" page logged in as student2
+    And I follow "Week 1"
+    And I should see "Everyone here is useless."
+    And I should see "Sam Student"
+    And I should not see "Buy cheap watches now."
+
+  Scenario: Show all reports by a reporter or about a person
+    Given I am on the "C1" "local_forumcare > Review queue" page logged in as teacher1
+    When I click on "Show all reports about this person" "link" in the "Spam reply" "table_row"
+    Then I should see "Spam reply" in the "table.generaltable" "css_element"
+    And I should see "Rude reply" in the "table.generaltable" "css_element"
+    And I click on "Show all reports by this reporter" "link" in the "Spam reply" "table_row"
+    And I should see "Rude reply" in the "table.generaltable" "css_element"

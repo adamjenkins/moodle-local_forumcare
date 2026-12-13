@@ -36,6 +36,8 @@ class hook_callbacks {
     public static function before_footer(\core\hook\output\before_footer_html_generation $hook): void {
         global $PAGE;
 
+        self::label_removed_posts();
+
         if (!isloggedin() || isguestuser()) {
             return;
         }
@@ -54,5 +56,31 @@ class hook_callbacks {
         }
 
         $PAGE->requires->js_call_amd('local_forumcare/report', 'init', [$PAGE->course->id]);
+    }
+
+    /**
+     * On a discussion page, have the placeholders of posts removed by a moderator read
+     * "Removed by a moderator" instead of mod_forum's text for deleted posts.
+     *
+     * @return void
+     */
+    protected static function label_removed_posts(): void {
+        global $PAGE;
+
+        if ($PAGE->pagetype !== 'mod-forum-discuss' || $PAGE->cm === null || $PAGE->cm->modname !== 'forum') {
+            return;
+        }
+        $discussionid = (int) $PAGE->url->get_param('d');
+        if (!$discussionid) {
+            return;
+        }
+        $postids = removal::get_placeholder_postids($discussionid);
+        if ($postids) {
+            $PAGE->requires->js_call_amd(
+                'local_forumcare/removed_posts',
+                'init',
+                [$postids, get_string('postremovedsubject', 'local_forumcare')]
+            );
+        }
     }
 }

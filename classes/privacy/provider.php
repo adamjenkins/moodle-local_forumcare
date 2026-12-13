@@ -71,6 +71,15 @@ class provider implements
             'hiddenby' => 'privacy:metadata:local_forumcare_hidden:hiddenby',
         ], 'privacy:metadata:local_forumcare_hidden');
 
+        $collection->add_database_table('local_forumcare_removed', [
+            'userid' => 'privacy:metadata:local_forumcare_removed:userid',
+            'subject' => 'privacy:metadata:local_forumcare_removed:subject',
+            'message' => 'privacy:metadata:local_forumcare_removed:message',
+            'created' => 'privacy:metadata:local_forumcare_removed:created',
+            'removedby' => 'privacy:metadata:local_forumcare_removed:removedby',
+            'timeremoved' => 'privacy:metadata:local_forumcare_removed:timeremoved',
+        ], 'privacy:metadata:local_forumcare_removed');
+
         return $collection;
     }
 
@@ -87,10 +96,11 @@ class provider implements
         $sql = "SELECT ctx.id
                   FROM {local_forumcare_report} r
              LEFT JOIN {forum_posts} p ON p.id = r.postid
+             LEFT JOIN {local_forumcare_removed} rm ON rm.postid = r.postid
                   JOIN {course_modules} cm ON cm.instance = r.forumid AND cm.course = r.courseid
                   JOIN {modules} m ON m.id = cm.module AND m.name = 'forum'
                   JOIN {context} ctx ON ctx.instanceid = cm.id AND ctx.contextlevel = :contextlevel
-                 WHERE r.reporterid = :userid1 OR p.userid = :userid2 OR r.reviewedby = :userid3";
+                 WHERE r.reporterid = :userid1 OR COALESCE(rm.userid, p.userid) = :userid2 OR r.reviewedby = :userid3";
 
         $params = [
             'contextlevel' => CONTEXT_MODULE,
@@ -128,6 +138,19 @@ class provider implements
                      WHERE p.userid = :userid";
         $contextlist->add_from_sql($flagsql, ['contextlevel' => CONTEXT_MODULE, 'userid' => $userid]);
 
+        // Removed posts kept for undoing: their authors and the moderators who removed them.
+        $removedsql = "SELECT ctx.id
+                         FROM {local_forumcare_removed} rm
+                         JOIN {course_modules} cm ON cm.instance = rm.forumid AND cm.course = rm.courseid
+                         JOIN {modules} m ON m.id = cm.module AND m.name = 'forum'
+                         JOIN {context} ctx ON ctx.instanceid = cm.id AND ctx.contextlevel = :contextlevel
+                        WHERE rm.userid = :userid1 OR rm.removedby = :userid2";
+        $contextlist->add_from_sql($removedsql, [
+            'contextlevel' => CONTEXT_MODULE,
+            'userid1' => $userid,
+            'userid2' => $userid,
+        ]);
+
         return $contextlist;
     }
 
@@ -154,12 +177,14 @@ class provider implements
 
             // Reports the user filed or reviewed, and reports filed against the
             // user's own posts.
-            $reportsql = "SELECT r.*, p.userid AS authorid, rs.name AS reasonname
+            $reportsql = "SELECT r.*, COALESCE(rm.userid, p.userid) AS authorid, rs.name AS reasonname
                             FROM {local_forumcare_report} r
                        LEFT JOIN {forum_posts} p ON p.id = r.postid
+                       LEFT JOIN {local_forumcare_removed} rm ON rm.postid = r.postid
                        LEFT JOIN {local_forumcare_reason} rs ON rs.id = r.reasonid
                            WHERE r.forumid = :forumid
-                                 AND (r.reporterid = :userid1 OR r.reviewedby = :userid2 OR p.userid = :userid3)";
+                                 AND (r.reporterid = :userid1 OR r.reviewedby = :userid2
+                                      OR COALESCE(rm.userid, p.userid) = :userid3)";
             $reports = $DB->get_records_sql($reportsql, [
                 'forumid' => $cm->instance,
                 'userid1' => $userid,
@@ -236,10 +261,45 @@ class provider implements
                 $hiddendata[] = $entry;
             }
 
-            if (!empty($exportdata) || !empty($hiddendata)) {
+            // Removed posts kept for undoing. The author gets their post back, with its files;
+            // the moderator who removed it gets a record of the action without the content.
+            $removedrows = $DB->get_records_select(
+                'local_forumcare_removed',
+                'forumid = :forumid AND (userid = :userid1 OR removedby = :userid2)',
+                ['forumid' => $cm->instance, 'userid1' => $userid, 'userid2' => $userid],
+                'id'
+            );
+            $removeddata = [];
+            $subcontext = [get_string('pluginname', 'local_forumcare'), get_string('privacy:removedposts', 'local_forumcare')];
+            foreach ($removedrows as $removed) {
+                $isauthor = ((int) $removed->userid === (int) $userid);
+                $entry = [
+                    'postid' => $removed->postid,
+                    'role' => $isauthor ? 'author' : 'moderator',
+                    'timeremoved' => \core_privacy\local\request\transform::datetime($removed->timeremoved),
+                ];
+                if ($isauthor) {
+                    $postcontext = array_merge($subcontext, [(string) $removed->postid]);
+                    $entry['subject'] = format_string((string) $removed->subject, true, ['context' => $context]);
+                    $entry['message'] = writer::with_context($context)->rewrite_pluginfile_urls(
+                        $postcontext,
+                        'local_forumcare',
+                        'removedpost',
+                        $removed->id,
+                        (string) $removed->message
+                    );
+                    $entry['created'] = \core_privacy\local\request\transform::datetime($removed->created);
+                    foreach (\local_forumcare\local\removal::FILEAREAS as $ownarea) {
+                        writer::with_context($context)->export_area_files($postcontext, 'local_forumcare', $ownarea, $removed->id);
+                    }
+                }
+                $removeddata[] = $entry;
+            }
+
+            if (!empty($exportdata) || !empty($hiddendata) || !empty($removeddata)) {
                 writer::with_context($context)->export_data(
                     [get_string('pluginname', 'local_forumcare')],
-                    (object) ['reports' => $exportdata, 'hiddenposts' => $hiddendata]
+                    (object) ['reports' => $exportdata, 'hiddenposts' => $hiddendata, 'removedposts' => $removeddata]
                 );
             }
         }
@@ -289,6 +349,9 @@ class provider implements
                          WHERE d.forum = :forumid)',
             ['forumid' => $cm->instance]
         );
+
+        // And the removed posts kept for undoing, with their files.
+        \local_forumcare\local\removal::delete_where('forumid = :forumid', ['forumid' => $cm->instance]);
     }
 
     /**
@@ -350,10 +413,19 @@ class provider implements
         );
         $userlist->add_from_sql(
             'userid',
-            "SELECT p.userid
+            "SELECT COALESCE(rm.userid, p.userid) AS userid
                FROM {local_forumcare_report} r
-               JOIN {forum_posts} p ON p.id = r.postid
+          LEFT JOIN {forum_posts} p ON p.id = r.postid
+          LEFT JOIN {local_forumcare_removed} rm ON rm.postid = r.postid
               WHERE r.forumid = :forumid",
+            $params
+        );
+
+        // Authors of removed posts kept for undoing, and the moderators who removed them.
+        $userlist->add_from_sql('userid', "SELECT userid FROM {local_forumcare_removed} WHERE forumid = :forumid", $params);
+        $userlist->add_from_sql(
+            'removedby',
+            "SELECT removedby FROM {local_forumcare_removed} WHERE forumid = :forumid AND removedby > 0",
             $params
         );
 
@@ -482,6 +554,15 @@ class provider implements
             "hiddenby $insql AND postid IN ($forumposts)",
             $params
         );
+
+        // A removed post kept for undoing is its author's content: it goes, and can no longer be
+        // restored (the placeholder, if any, stays anonymous). The moderator id is anonymised.
+        [$removedsql, $removedparams] = $DB->get_in_or_equal($userids, SQL_PARAMS_NAMED, 'rmauthor');
+        \local_forumcare\local\removal::delete_where(
+            "forumid = :rmforumid AND userid $removedsql",
+            ['rmforumid' => $forumid] + $removedparams
+        );
+        $DB->set_field_select('local_forumcare_removed', 'removedby', 0, "forumid = :forumid AND removedby $insql", $params);
     }
 
     /**
